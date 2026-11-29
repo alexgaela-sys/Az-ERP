@@ -20,6 +20,7 @@ import {
   LicenseState,
   readLicenseState,
 } from '../../services/license';
+import { syncFxRatesFromServer } from '../../services/fxRateSync';
 
 const RECHECK_MS = 60 * 60 * 1000; // re-validate with the server once an hour while open
 
@@ -215,6 +216,16 @@ export const LicenseGate: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       if (recheckTimer.current) clearInterval(recheckTimer.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed]);
+
+  useEffect(() => {
+    // Best-effort, fire-and-forget: refreshes the local fx_rates cache once
+    // the app is up (desktop or cloud build alike — see fxRateSync.ts).
+    // Never blocks rendering and never surfaces an error on failure; a
+    // device that stays offline simply keeps whatever it cached before, and
+    // FxRateCheckService reports 'not_available' for any date it lacks.
+    if (allowed) void syncFxRatesFromServer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed]);
 
