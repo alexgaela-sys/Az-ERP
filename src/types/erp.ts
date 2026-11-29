@@ -1110,6 +1110,33 @@ export interface AppSettings {
   expiryWarningDays: number;
   /** Printable invoice design (optional for legacy databases; defaults apply). */
   invoiceTemplate?: InvoiceTemplateSettings;
+  /** USD exchange-rate deviation check (smart-analyst exchange-rate addendum):
+   *  the deviation % above which a USD document's recorded exchangeRate vs.
+   *  the official CBE rate for its date is flagged as worth reviewing.
+   *  Default 3, adjustable, always positive. Deviations under 1% are never
+   *  flagged regardless of this setting (normal buy/sell spread). */
+  fxDeviationThresholdPercent?: number;
+}
+
+/**
+ * One officially-published EGP/USD rate for one calendar date (smart-analyst
+ * exchange-rate addendum). `id` is the date itself ('YYYY-MM-DD') so a
+ * re-fetch of the same day naturally upserts instead of duplicating.
+ * Server-managed only: a daily Supabase Edge Function fetches and writes
+ * these rows directly (service-role key); no client-side workflow ever
+ * creates or edits one, and the cloud database blocks client writes to this
+ * collection outright (see supabase/cloud-store, erp_apply_changes /
+ * erp_blocked_collection).
+ */
+export interface FxRate {
+  id: string;
+  date: string; // 'YYYY-MM-DD'
+  /** EGP per 1 USD. Frankfurter's CBE series is the buy/sell midpoint, not
+   *  separate buy and sell rates — see FxRateCheckService for the caveat
+   *  this implies for anyone needing the literal buy/sell quote. */
+  rate: number;
+  source: 'frankfurter_cbe' | 'manual';
+  fetchedAt: string; // ISO timestamp
 }
 
 export interface AccountMapping {

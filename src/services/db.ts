@@ -9,7 +9,7 @@ import {
   TreasuryTransaction, Expense, CostCenter, Account, JournalEntry, AccountingPeriod, 
   StandardCostRate, SalesForecast, AccountMapping, AuditLog, User, ExportShipment,
   ProductFamily, ProductionPayrollDistribution, ScrapSaleDocument, AppSettings,
-  InvoiceTemplateSettings, WithholdingAdjustment,
+  InvoiceTemplateSettings, WithholdingAdjustment, FxRate,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -132,6 +132,9 @@ export interface ERPDatabaseSchema {
   withholdingAdjustments: WithholdingAdjustment[];
   /** ITEM 13 — application settings (expiry warning threshold, …). */
   settings: AppSettings;
+  /** Smart-analyst exchange-rate addendum: officially-published EGP/USD
+   *  rates by date, server-managed only — see types/erp.ts FxRate. */
+  fxRates: FxRate[];
 }
 
 /**
@@ -1361,6 +1364,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     ...INITIAL_SETTINGS,
     invoiceTemplate: { ...(INITIAL_SETTINGS.invoiceTemplate || DEFAULT_INVOICE_TEMPLATE) },
   },
+  fxRates: [],
 };
 
   // ISSUE 1 FIX — a FRESH install must produce the CURRENT master data
@@ -1788,6 +1792,7 @@ export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
     // New collections/settings stay backward compatible with older saves.
     payrollDistributions: Array.isArray(parsed.payrollDistributions) ? parsed.payrollDistributions : [],
     scrapSales: Array.isArray(parsed.scrapSales) ? parsed.scrapSales : [],
+    fxRates: Array.isArray(parsed.fxRates) ? parsed.fxRates : [],
     settings: {
       ...INITIAL_SETTINGS,
       ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),

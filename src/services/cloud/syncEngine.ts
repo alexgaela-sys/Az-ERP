@@ -38,6 +38,21 @@ export const SINGLETON_KEYS: readonly string[] = ['company', 'settings', 'accoun
  */
 export const STRIPPED_FIELDS: Readonly<Record<string, readonly string[]>> = { users: ['password'] };
 
+/**
+ * Array fields on ERPDatabaseSchema that the generic sync engine must NEVER
+ * push or pull, even though they are plain arrays like any other collection
+ * (smart-analyst exchange-rate addendum). `fxRates` is populated entirely by
+ * a separate, dedicated client-side fetch from the real (non-erp_records)
+ * `public.fx_rates` table — see services/fxRateSync.ts — which only a
+ * server-side Edge Function may write to. If this generator treated it like
+ * any other collection, a device's locally-cached rates (no known server
+ * version, since they never arrived through erp_changes) would look like
+ * brand-new local edits and get queued for push to erp_apply_changes on the
+ * user's own session — at best rejected, at worst a real write path for
+ * something that must only ever come from the server.
+ */
+const NEVER_SYNCED_COLLECTIONS: ReadonlySet<string> = new Set(['fxRates']);
+
 function stripLocalOnly(collection: string, rec: any): any {
   const fields = STRIPPED_FIELDS[collection];
   if (!fields) return rec;
@@ -258,10 +273,18 @@ export class CloudSync {
     const records = await this.store.loadAll();
 
     // The template carries the app's default seed data; the server is the only
-    // source of list contents, so start every list empty.
+    // source of list contents, so start every list empty — EXCEPT collections
+    // in NEVER_SYNCED_COLLECTIONS (currently just fxRates), which the server's
+    // erp_records never contains at all (see that constant's own comment).
+    // Resetting those to [] here on every reconnect/full-reload would silently
+    // wipe the device's locally-cached exchange rates for no reason; instead,
+    // whatever the live database already holds for them is carried forward
+    // unchanged.
     const fresh = this.host.createEmpty();
+    const live = this.host.getDb();
     for (const k of Object.keys(fresh)) {
-      if (Array.isArray(fresh[k])) fresh[k] = [];
+      if (!Array.isArray(fresh[k])) continue;
+      fresh[k] = NEVER_SYNCED_COLLECTIONS.has(k) && Array.isArray(live[k]) ? live[k] : [];
     }
     const versions = new Map<string, number>();
     const shadow = new Map<string, string>();
@@ -295,6 +318,7 @@ export class CloudSync {
 
   private *rows(db: Record<string, any>): Generator<Row> {
     for (const [name, value] of Object.entries(db)) {
+      if (NEVER_SYNCED_COLLECTIONS.has(name)) continue;
       if (Array.isArray(value)) {
         for (const rec of value) {
           if (!rec || typeof rec.id !== 'string' || !rec.id) {
