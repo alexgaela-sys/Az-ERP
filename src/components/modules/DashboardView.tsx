@@ -2,13 +2,40 @@ import React from 'react';
 import {
   TrendingUp, Boxes, Users, AlertTriangle,
   Wallet, Landmark, ShoppingCart, Truck, CreditCard,
-  CheckCircle2, BarChart3, DollarSign, Factory, UserCheck, ArrowLeft, Package, PackageX
+  CheckCircle2, BarChart3, DollarSign, Factory, UserCheck, ArrowLeft, Package, PackageX, Sparkles
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
 import { InventoryEngine } from '../../services/inventory';
 import { SettingsService } from '../../services/settings';
 import { PageHeader, SectionCard, EmptyState, formatEGP, formatNum } from '../ui';
 import { MonthlyRevenueChart } from '../charts/MonthlyRevenueChart';
+import { runAnalystChecks, AnalystCheckResult, AnalystLink } from '../../services/analystChecks';
+import { explainAnalystNotes, canAutoRunAiExplain } from '../../services/analystExplain';
+
+/** Maps a note's document link to the existing (module-level, not
+ *  per-document) navigation already used throughout this screen — there is
+ *  no per-document deep-link route yet in the app, so this takes the user
+ *  to the right SCREEN, where the note's own text already names the exact
+ *  document number to look for. */
+function linkTabFor(link?: AnalystLink): string | null {
+  if (!link) return null;
+  switch (link.kind) {
+    case 'sales_invoice': return 'sales';
+    case 'purchase_invoice': return 'purchasing';
+    case 'journal_entry':
+    case 'account': return 'accounting';
+    case 'item': return 'items';
+    case 'customer': return 'customers';
+    default: return null;
+  }
+}
+
+const SEVERITY_TONE: Record<AnalystCheckResult['severity'], string> = {
+  high: 'bg-rose-50/70 border-rose-200 text-rose-950',
+  warn: 'bg-amber-50/70 border-amber-200 text-amber-950',
+  info: 'bg-sky-50/70 border-sky-200 text-sky-950',
+  limit: 'bg-cream-100 border-cream-200 text-cream-700',
+};
 
 interface DashboardViewProps {
   /** ITEM 18 — optional sub-target lets cards deep-link into a specific report. */
@@ -18,6 +45,48 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) => {
   const db = erpDb.getSnapshot();
+
+  // "المحلل الذكي" — read-only indicators (speed-rules.md: build once in
+  // useMemo per snapshot, never per-render). The AI polish/overview layer is
+  // a separate, optional, rate-limited enhancement on top (see
+  // services/analystExplain.ts) — these code-generated notes are already
+  // complete Egyptian-Arabic sentences on their own and are what's shown
+  // whenever the AI layer isn't configured, is rate-limited, or fails.
+  const analystBaseNotes = React.useMemo(() => runAnalystChecks(db), [db]);
+  const [analystAi, setAnalystAi] = React.useState<{
+    loading: boolean;
+    summary: string | null;
+    notes: AnalystCheckResult[];
+  }>({ loading: false, summary: null, notes: analystBaseNotes });
+
+  // A fresh snapshot invalidates any previous AI polish — never show AI text
+  // explaining numbers that no longer match the current data.
+  React.useEffect(() => {
+    setAnalystAi(s => ({ ...s, notes: analystBaseNotes }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analystBaseNotes]);
+
+  // At most once per rolling 24h, and silently: if OpenRouter isn't
+  // configured yet or the call fails for any reason, this changes nothing
+  // and the code-generated notes above keep showing exactly as they are.
+  React.useEffect(() => {
+    if (analystBaseNotes.length === 0 || !canAutoRunAiExplain()) return;
+    let cancelled = false;
+    explainAnalystNotes(analystBaseNotes).then(result => {
+      if (!cancelled && result.ok) {
+        setAnalystAi({ loading: false, summary: result.summary, notes: result.notes });
+      }
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analystBaseNotes]);
+
+  const runAnalystAiNow = React.useCallback(async () => {
+    setAnalystAi(s => ({ ...s, loading: true }));
+    const result = await explainAnalystNotes(analystBaseNotes, { force: true });
+    setAnalystAi({ loading: false, summary: result.summary, notes: result.notes });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analystBaseNotes]);
 
   const now = new Date();
   const thisMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -613,6 +682,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
           </div>
         </div>
       </div>
+
+      {/* المحلل الذكي — read-only review indicators, never a verdict */}
+      <SectionCard
+        title="ملاحظات المحلل الذكي"
+        hint="مؤشرات للمراجعة من بيانات فعلية — مش حكم إن في غلط، وممكن يكون كله سليم وله تفسير واضح"
+        icon={Sparkles}
+      >
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <span className="text-[11px] font-black text-cream-700">
+            {analystAi.notes.length > 0 ? `${analystAi.notes.length} مؤشر` : 'لا توجد مؤشرات حالياً'}
+          </span>
+          <button
+            onClick={runAnalystAiNow}
+            disabled={analystAi.loading || analystBaseNotes.length === 0}
+            className="text-xs font-black text-brand-600 hover:text-brand-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1 shrink-0"
+          >
+            {analystAi.loading ? 'بيحلل دلوقتي…' : 'حلل دلوقتي بالذكاء الاصطناعي'}
+          </button>
+        </div>
+
+        {analystAi.summary && (
+          <div className="mb-3 p-3 rounded-xl bg-brand-50/60 border border-brand-200 text-[12px] font-bold text-ink-800 leading-relaxed">
+            {analystAi.summary}
+          </div>
+        )}
+
+        {analystAi.notes.length === 0 ? (
+          <EmptyState title="مفيش مؤشرات تستاهل مراجعة دلوقتي" icon={CheckCircle2} />
+        ) : (
+          <div className="space-y-2 max-h-96 overflow-y-auto">
+            {analystAi.notes.slice(0, 30).map((n, i) => {
+              const tab = linkTabFor(n.link);
+              return (
+                <div
+                  key={`${n.check}-${i}`}
+                  className={`p-3 rounded-xl border text-xs font-semibold flex items-start justify-between gap-3 ${SEVERITY_TONE[n.severity]}`}
+                >
+                  <span className="leading-relaxed">{n.text}</span>
+                  {tab && (
+                    <button
+                      onClick={() => onNavigateTab(tab)}
+                      className="shrink-0 font-black hover:underline flex items-center gap-1"
+                    >
+                      فتح <ArrowLeft className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SectionCard>
 
       {/* Empty-system helper */}
       {isEmptySystem && (
