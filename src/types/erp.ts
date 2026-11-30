@@ -1113,9 +1113,16 @@ export interface AppSettings {
   /** USD exchange-rate deviation check (smart-analyst exchange-rate addendum):
    *  the deviation % above which a USD document's recorded exchangeRate vs.
    *  the official CBE rate for its date is flagged as worth reviewing.
-   *  Default 3, adjustable, always positive. Deviations under 1% are never
-   *  flagged regardless of this setting (normal buy/sell spread). */
+   *  Default 3, adjustable, always positive. Deviations under
+   *  fxNeverFlagBelowPercent are never flagged regardless of this setting. */
   fxDeviationThresholdPercent?: number;
+  /** Floor below fxDeviationThresholdPercent: any deviation smaller than
+   *  this is NEVER flagged no matter what, since the official CBE rate is
+   *  itself a buy/sell midpoint and small variance is expected. Default 1,
+   *  adjustable, always positive and less than fxDeviationThresholdPercent
+   *  in practice (not enforced — an operator who sets it higher than the
+   *  main threshold simply gets nothing flagged, which is their choice). */
+  fxNeverFlagBelowPercent?: number;
 }
 
 /**

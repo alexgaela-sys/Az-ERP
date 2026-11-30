@@ -14,6 +14,7 @@ import { AccountingEngine } from './accounting';
 import { AuthorizationService } from './authorization';
 import { isChannelCustomerMismatch } from './pricing';
 import { isWithholdingReversalAllowed } from './reversal-withholding';
+import { FxRateCheckService } from './fxRateCheck';
 
 interface JLine {
   id: string;
@@ -378,6 +379,32 @@ export class WorkflowService {
 
     if (params.channel === 'export' && params.currency !== 'USD') {
       return { success: false, error: 'فاتورة التصدير يجب أن تكون بالدولار USD' };
+    }
+
+    // YZ-open-items #5: a reasonableness guard on exchangeRate for USD
+    // invoices — catches a fat-fingered rate (typing "1" or "5000" instead
+    // of the real ~EGP/USD rate) BEFORE posting, rather than leaving it to
+    // the smart-analyst's review-only fx_deviation check after the fact.
+    // This is a hard block, deliberately stricter than that check's 3%
+    // flagging threshold: a >50% gap from the real official rate (or an
+    // absolute, data-agnostic 5–500 sanity band when no official rate is
+    // cached yet for this date) is not "worth reviewing", it's a typo.
+    if (params.currency === 'USD') {
+      if (!Number.isFinite(params.exchangeRate) || params.exchangeRate <= 0) {
+        return { success: false, error: 'سعر الصرف غير صالح' };
+      }
+      const official = FxRateCheckService.getOfficialRateForDate(params.date);
+      if (official) {
+        const diffPercent = Math.abs((params.exchangeRate - official.rate) / official.rate) * 100;
+        if (diffPercent > 50) {
+          return {
+            success: false,
+            error: `سعر الصرف (${params.exchangeRate}) بعيد جدًا عن السعر الرسمي (${official.rate.toFixed(2)} بتاريخ ${official.asOfDate}) — تأكد من الرقم قبل الحفظ`,
+          };
+        }
+      } else if (params.exchangeRate < 5 || params.exchangeRate > 500) {
+        return { success: false, error: `سعر الصرف (${params.exchangeRate}) غير منطقي — تأكد من الرقم قبل الحفظ` };
+      }
     }
 
     const warehouse = db.warehouses.find(w => w.id === params.warehouseId);

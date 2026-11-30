@@ -16,6 +16,7 @@ import { StorekeepersSection } from './settings/StorekeepersSection';
 import { InvoiceDesignSection } from './settings/InvoiceDesignSection';
 import { LicenseSection } from './settings/LicenseSection';
 import { AutoBackupStatus } from './settings/AutoBackupStatus';
+import { FxDeviationSettingsSection } from './settings/FxDeviationSettingsSection';
 
 interface SettingsViewProps {
   openTestRunner?: () => void;
@@ -200,7 +201,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ openTestRunner }) =>
         ))}
       </div>
 
-      {activeTab === 'company' && <CompanySettingsSection />}
+      {activeTab === 'company' && (
+        <div className="space-y-6">
+          <CompanySettingsSection />
+          <FxDeviationSettingsSection />
+        </div>
+      )}
       {activeTab === 'warehouses' && <WarehousesSection />}
       {activeTab === 'branches' && <BranchesSection />}
       {activeTab === 'storekeepers' && <StorekeepersSection />}

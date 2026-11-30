@@ -28,12 +28,13 @@ import {
   ERPDatabaseSchema, Account, Customer, Item,
 } from '../types/erp';
 import { InventoryEngine } from './inventory';
+import { scanUsdDocumentsForFxDeviation } from './fxRateCheck';
 
 export type AnalystSeverity = 'high' | 'warn' | 'info' | 'limit';
 
 /** Where a note should take the user when clicked, for the dashboard card. */
 export interface AnalystLink {
-  kind: 'sales_invoice' | 'purchase_invoice' | 'journal_entry' | 'item' | 'customer' | 'account';
+  kind: 'sales_invoice' | 'purchase_invoice' | 'journal_entry' | 'item' | 'customer' | 'account' | 'payment' | 'cheque';
   id: string;
 }
 
@@ -525,6 +526,51 @@ export function checkInventoryAndPurchasing(db: ERPDatabaseSchema): AnalystCheck
 }
 
 // ---------------------------------------------------------------------------
+// 8) fx_deviation — سعر الدولار مقابل السعر الرسمي (ملحق سعر الدولار)
+// ---------------------------------------------------------------------------
+const DOC_TYPE_LABEL: Record<'sales_invoice' | 'purchase_invoice' | 'payment' | 'cheque', string> = {
+  sales_invoice: 'فاتورة بيع', purchase_invoice: 'فاتورة شراء', payment: 'سند', cheque: 'شيك',
+};
+const DOC_TYPE_LINK: Record<'sales_invoice' | 'purchase_invoice' | 'payment' | 'cheque', AnalystLink['kind']> = {
+  sales_invoice: 'sales_invoice', purchase_invoice: 'purchase_invoice', payment: 'payment', cheque: 'cheque',
+};
+
+/**
+ * scanUsdDocumentsForFxDeviation (fxRateCheck.ts) reads erpDb.getSnapshot()
+ * itself rather than taking `db` as a parameter — but runAnalystChecks is
+ * always called with exactly that same live snapshot, so in practice this
+ * is just as pure as every other check here; `db` is accepted for a
+ * consistent signature even though it isn't used directly.
+ */
+export function checkFxDeviation(_db: ERPDatabaseSchema): AnalystCheckResult[] {
+  return scanUsdDocumentsForFxDeviation().map((f): AnalystCheckResult => {
+    const r = f.result;
+    const label = DOC_TYPE_LABEL[f.docType];
+    if (r.status === 'not_available') {
+      return {
+        check: 'fx_deviation',
+        severity: 'info',
+        facts: { docType: f.docType, id: f.id, docNumber: f.docNumber, date: f.date, recordedRate: r.recordedRate },
+        text: `${label} ${f.docNumber} بتاريخ ${f.date} بسعر صرف ${r.recordedRate} — مفيش سعر رسمي مسجّل لحد هذا التاريخ، فمينفعش نتأكد من السعر.`,
+        link: { kind: DOC_TYPE_LINK[f.docType], id: f.id },
+      };
+    }
+    const asOfNote = r.isCarriedForward ? ` (آخر سعر رسمي متاح بتاريخ ${r.officialRateDate} — مفيش نشر يوم ${f.date})` : '';
+    return {
+      check: 'fx_deviation',
+      severity: 'warn',
+      facts: {
+        docType: f.docType, id: f.id, docNumber: f.docNumber, date: f.date,
+        recordedRate: r.recordedRate, officialRate: r.officialRate, officialRateDate: r.officialRateDate,
+        isCarriedForward: r.isCarriedForward, deviationPercent: r.deviationPercent, thresholdPercent: r.thresholdPercent,
+      },
+      text: `${label} ${f.docNumber} بتاريخ ${f.date} بسعر صرف ${r.recordedRate} — بعيد عن السعر الرسمي (${r.officialRate?.toFixed(2)})${asOfNote} بفرق ${(r.deviationPercent || 0) > 0 ? '+' : ''}${(r.deviationPercent || 0).toFixed(1)}٪ (الحد ${r.thresholdPercent}٪).`,
+      link: { kind: DOC_TYPE_LINK[f.docType], id: f.id },
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Aggregator
 // ---------------------------------------------------------------------------
 const SEVERITY_ORDER: Record<AnalystSeverity, number> = { high: 0, warn: 1, info: 2, limit: 3 };
@@ -545,6 +591,7 @@ export function runAnalystChecks(db: ERPDatabaseSchema): AnalystCheckResult[] {
     ...checkJournalEntries(db),
     ...checkReversedBalances(db),
     ...checkInventoryAndPurchasing(db),
+    ...checkFxDeviation(db),
   ];
   return all.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
 }

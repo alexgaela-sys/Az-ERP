@@ -47,12 +47,53 @@ export class SettingsService {
   /** Deviation % above which a USD document's recorded exchangeRate vs. the
    *  official CBE rate for its date is worth flagging (smart-analyst
    *  exchange-rate addendum). Default 3, always positive. Deviations under
-   *  1% are never flagged by FxRateCheckService regardless of this setting
-   *  (normal buy/sell spread noise). */
+   *  getFxNeverFlagBelowPercent() are never flagged regardless of this
+   *  setting (normal buy/sell spread noise). */
   public static getFxDeviationThresholdPercent(): number {
     const db = erpDb.getSnapshot();
     const value = Number(db.settings?.fxDeviationThresholdPercent);
     return Number.isFinite(value) && value > 0 ? value : 3;
+  }
+
+  /** Floor below which a USD document's fx deviation is NEVER flagged, no
+   *  matter how high fxDeviationThresholdPercent is set. Default 1 (normal
+   *  buy/sell spread around the CBE midpoint). */
+  public static getFxNeverFlagBelowPercent(): number {
+    const db = erpDb.getSnapshot();
+    const value = Number(db.settings?.fxNeverFlagBelowPercent);
+    return Number.isFinite(value) && value > 0 ? value : 1;
+  }
+
+  public static setFxNeverFlagBelowPercent(params: {
+    percent: number;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string; value?: number } {
+    const guard = AuthorizationService.enforce('accounting', 'edit', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const percent = Number(params.percent);
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      return { success: false, error: 'حد تجاهل انحراف سعر الدولار يجب أن يكون رقمًا بين 0 و100' };
+    }
+    const previous = this.getFxNeverFlagBelowPercent();
+    erpDb.mutate(draft => {
+      draft.settings = { ...draft.settings, fxNeverFlagBelowPercent: percent };
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'الحسابات - الإعدادات',
+        action: 'edit',
+        recordId: 'settings.fxNeverFlagBelowPercent',
+        description: `تعديل حد تجاهل انحراف سعر الدولار من ${previous}% إلى ${percent}%`,
+      });
+    });
+    return { success: true, value: percent };
   }
 
   public static setFxDeviationThresholdPercent(params: {

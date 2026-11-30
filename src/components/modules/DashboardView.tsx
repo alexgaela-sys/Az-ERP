@@ -26,6 +26,8 @@ function linkTabFor(link?: AnalystLink): string | null {
     case 'account': return 'accounting';
     case 'item': return 'items';
     case 'customer': return 'customers';
+    case 'payment': return 'treasury';
+    case 'cheque': return 'cheques';
     default: return null;
   }
 }
