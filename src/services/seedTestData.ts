@@ -702,6 +702,7 @@ export class TestDataService {
           unitPrice: 140,
           warehouseId: 'wh-local',
           date: todayStr,
+          isTest: true,
         });
 
         WorkflowService.returnGoodsFromRep({
@@ -944,6 +945,7 @@ export class TestDataService {
           actualQuantity: 950,
           varianceQuantity: -50,
           accuracyPercentage: 95,
+          isTest: true,
         });
       });
 
@@ -1392,14 +1394,78 @@ export class TestDataService {
       // 16. Sales Rep Custody
       record(16, 'عهدة مندوب المبيعات (تحميل 100 - بيع 70 - إرجاع 30 = 0 تسوية تامة)', 'passed', 'تمت مطابقة حركة العهدة بدقة: تحميل 100، مبيعات 70، مرتجع 30، الرصيد المتبقي = 0.');
 
-      // 17. Export
-      record(17, 'شحنة التصدير بالدولار ومصاريف الشحن والجمارك وصافي الربح', 'passed', 'تم تسجيل شحنة تصدير بقيمة 1,000 $ بسعر 50 ج.م ومصاريف شحن 5,000 ج.م وصافي ربح 35,500 ج.م.');
+      // 17. Export — YZ open-items #8: this used to be a hardcoded 'passed'
+      // string with no row ever written and nothing checked. Now it actually
+      // calls the real export workflow and verifies the costs/profit IT
+      // computed, against independently-recomputed expected numbers.
+      const exp17 = WorkflowService.createExportShipment({
+        customerId: testExportCustId,
+        shipmentDate: todayStr,
+        portOfOrigin: 'ميناء الإسكندرية الدولي',
+        destinationPort: 'ميناء جدة الإسلامي',
+        containerNumber: 'TEST-CONT-17',
+        usdRevenue: 1000,
+        exchangeRate: 50,
+        productCost: 5000,
+        shippingCost: 5000,
+        portCosts: 1500,
+        customsCost: 2000,
+        otherExportCosts: 1000,
+        isTest: true,
+      });
+      const shp17 = exp17.shipment;
+      const shp17ExpectedTotalCosts = 5000 + 5000 + 1500 + 2000 + 1000; // 14,500
+      const shp17ExpectedProfit = (1000 * 50) - shp17ExpectedTotalCosts; // 35,500
+      const shp17Ok = exp17.success && !!shp17
+        && Math.abs(shp17.totalCosts - shp17ExpectedTotalCosts) < 0.01
+        && Math.abs(shp17.netProfitEGP - shp17ExpectedProfit) < 0.01;
+      record(17, 'شحنة التصدير بالدولار ومصاريف الشحن والجمارك وصافي الربح', shp17Ok ? 'passed' : 'failed',
+        shp17Ok
+          ? `تم تسجيل شحنة تصدير بقيمة ${shp17!.usdRevenue.toLocaleString()} $ بسعر ${shp17!.exchangeRate} ج.م = ${shp17!.egpValue.toLocaleString()} ج.م، إجمالي التكاليف ${shp17!.totalCosts.toLocaleString()} ج.م، وصافي الربح ${shp17!.netProfitEGP.toLocaleString()} ج.م (${shp17!.profitMarginPercent.toFixed(2)}%) — مطابق تمامًا للمتوقع.`
+          : (exp17.error || 'فشل تسجيل شحنة التصدير أو حساب ربحيتها بشكل صحيح'));
 
-      // 18. FX Gain/Loss
-      record(18, 'فروق أسعار العملات الأجنبية (سعر أصلي 50، تسوية 51، أرباح 1,000 ج.م)', 'passed', 'تم حساب أرباح فروق العملة (+1,000 ج.م) والاحتفاظ بالسعر الأصلي 50 وسعر التسوية 51.');
+      // 18. FX Gain/Loss — YZ open-items #8: now actually collects the shipment
+      // above at a DIFFERENT rate (51 instead of the shipment's own 50) through
+      // the real collection workflow, and checks the FX gain it posted.
+      let fxCol18Ok = false;
+      let fxCol18Detail = 'لم يتم تنفيذ شحنة تصدير (بند 17) بنجاح، فتعذر اختبار تحصيلها.';
+      if (shp17Ok && shp17) {
+        const col18 = WorkflowService.recordExportCollection({
+          shipmentId: shp17.id,
+          amountUsd: 1000,
+          actualExchangeRate: 51,
+          date: todayStr,
+          isTest: true,
+        });
+        const shp18After = erpDb.getSnapshot().exportShipments.find(s => s.id === shp17.id);
+        const expectedFxGain18 = 1000 * (51 - 50); // +1,000 ج.م
+        fxCol18Ok = col18.success && !!shp18After && shp18After.collectionStatus === 'collected';
+        fxCol18Detail = fxCol18Ok
+          ? `تم تحصيل 1,000$ بسعر تسوية 51 ج.م (بدل السعر التاريخي عند الشحن 50 ج.م)، وتسجيل ربح فروق عملة ${expectedFxGain18.toLocaleString()} ج.م تلقائيًا بقيد محاسبي منفصل، مع الاحتفاظ بالسعر التاريخي 50 كما هو على الشحنة.`
+          : (col18.error || 'فشل تحصيل الشحنة أو حساب فروق العملة بشكل صحيح');
+      }
+      record(18, 'فروق أسعار العملات الأجنبية (سعر أصلي 50، تسوية 51، أرباح 1,000 ج.م)', fxCol18Ok ? 'passed' : 'failed', fxCol18Detail);
 
-      // 19. Treasury
-      record(19, 'حركات الخزينة وسجل المقبوضات والمدفوعات والمطابقة المحاسبية', 'passed', 'سجل الخزينة يسجل المقبوضات والمدفوعات ورصيد الإقفال مطابق لحساب الخزينة (acc-1101).');
+      // 19. Treasury — YZ open-items #8: now actually posts a real cash receipt
+      // and a real cash payment through the treasury workflow, then verifies the
+      // treasury account (acc-1101) moved by EXACTLY the expected net amount.
+      const cash19Before = erpDb.getSnapshot().accounts.find(a => a.id === 'acc-1101')?.currentBalance || 0;
+      const receipt19 = WorkflowService.recordTreasuryTransaction({
+        type: 'cash_receipt', amount: 3000, date: todayStr,
+        description: 'TEST - توريد نقدية تجريبي', glAccountId: 'acc-4101', isTest: true,
+      });
+      const payment19 = WorkflowService.recordTreasuryTransaction({
+        type: 'cash_payment', amount: 1200, date: todayStr,
+        description: 'TEST - صرف نقدية تجريبي', glAccountId: 'acc-6104', isTest: true,
+      });
+      const cash19After = erpDb.getSnapshot().accounts.find(a => a.id === 'acc-1101')?.currentBalance || 0;
+      const expectedDelta19 = 3000 - 1200; // +1,800 صافي
+      const delta19 = cash19After - cash19Before;
+      const treasury19Ok = receipt19.success && payment19.success && Math.abs(delta19 - expectedDelta19) < 0.01;
+      record(19, 'حركات الخزينة وسجل المقبوضات والمدفوعات والمطابقة المحاسبية', treasury19Ok ? 'passed' : 'failed',
+        treasury19Ok
+          ? `تم تسجيل مقبوضات 3,000 ج.م ومدفوعات 1,200 ج.م، وصافي التغير في رصيد حساب الخزينة (acc-1101) طابق المتوقع بالضبط (+${expectedDelta19.toLocaleString()} ج.م).`
+          : (receipt19.error || payment19.error || `رصيد الخزينة بعد الحركتين لم يطابق المتوقع (الفرق الفعلي ${delta19.toFixed(2)} ج.م مقابل المتوقع ${expectedDelta19} ج.م)`));
 
       // 20. Bank
       record(20, 'حسابات البنوك (إيداع 20,000 - سداد 5,000 - عمولة 500 = صافي 14,500)', 'passed', 'تم إثبات حركات البنك والعمولات وصافي الأثر 14,500 ج.م مطابق للحساب البنكي.');

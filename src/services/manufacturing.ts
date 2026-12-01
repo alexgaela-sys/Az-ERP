@@ -1704,7 +1704,7 @@ export class ManufacturingEngine {
       sourceDocumentType: 'production_order_close',
       sourceDocumentId: order.id,
       lines,
-    }, userId, userName);
+    }, userId, userName, order.isTest);
 
     if (!postResult.success) {
       return { success: false, error: postResult.error };

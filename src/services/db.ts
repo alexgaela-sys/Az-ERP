@@ -2016,6 +2016,15 @@ class ERPDatabaseService {
       draft.customers = draft.customers.filter(c => !c.isTest);
       draft.suppliers = draft.suppliers.filter(s => !s.isTest);
       draft.salesReps = draft.salesReps.filter(r => !r.isTest);
+      // YZ open-items #7: representativeCustodies/custodyMovements carry no
+      // isTest flag of their own — they belong to a sales rep (repId ->
+      // custodyId), so once a test rep is removed above, cascade on survival
+      // exactly like productionConsumptions/bomLines above. Previously these
+      // two collections were never touched at all, so a test scenario's
+      // custody and every "loaded/sold/returned" movement under it survived
+      // "clear test data" forever.
+      draft.representativeCustodies = draft.representativeCustodies.filter(c => draft.salesReps.some(r => r.id === c.repId));
+      draft.custodyMovements = draft.custodyMovements.filter(m => draft.representativeCustodies.some(c => c.id === m.custodyId));
       draft.items = draft.items.filter(i => !i.isTest);
       draft.boms = draft.boms.filter(b => !b.isTest);
       draft.bomLines = draft.bomLines.filter(l => draft.boms.some(b => b.id === l.bomId));
@@ -2031,6 +2040,10 @@ class ERPDatabaseService {
       draft.inventoryCounts = draft.inventoryCounts.filter(c => !c.isTest);
       draft.inventoryCountLines = draft.inventoryCountLines.filter(l => draft.inventoryCounts.some(c => c.id === l.countId));
       draft.withholdingAdjustments = draft.withholdingAdjustments.filter(w => !w.isTest);
+      // YZ open-items #7: forecasts carries isTest (types/erp.ts) but was never
+      // checked here — a test scenario's forecast row (see seedTestData.ts)
+      // survived "clear test data" forever.
+      draft.forecasts = draft.forecasts.filter(f => !f.isTest);
       // PaymentAllocation carries no isTest of its own — it's always a child
       // of a payment, so once a test payment above is removed, cascade its
       // allocations away too (same reasoning as productionConsumptions).

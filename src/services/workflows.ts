@@ -201,7 +201,7 @@ export class WorkflowService {
       sourceDocumentType: 'purchase_invoice',
       sourceDocumentId: invoiceId,
       lines: journalLines,
-    }, params.userId, params.userName);
+    }, params.userId, params.userName, params.isTest);
 
     if (!jvResult.success) {
       return { success: false, error: jvResult.error };
@@ -223,6 +223,7 @@ export class WorkflowService {
         productionDate: line.productionDate,
         expiryDate: line.expiryDate,
         notes: `مشتريات من ${supplier.name}`,
+        isTest: params.isTest,
       });
     }
 
@@ -277,6 +278,7 @@ export class WorkflowService {
         status: 'posted',
         journalEntryId: jvResult.entry?.id,
         notes: params.notes,
+        isTest: params.isTest,
       };
 
       draft.purchaseInvoices.push(createdInvoice);
@@ -659,7 +661,7 @@ export class WorkflowService {
       sourceDocumentType: 'sales_invoice',
       sourceDocumentId: invoiceId,
       lines: journalLines,
-    }, params.userId, params.userName);
+    }, params.userId, params.userName, params.isTest);
 
     if (!jvResult.success) {
       return { success: false, error: jvResult.error };
@@ -683,6 +685,7 @@ export class WorkflowService {
           documentNumber: invoiceNumber,
           notes: `مبيعات للعميل ${customer.name}${line.freeQuantity ? ` (منها ${line.freeQuantity} بونص مجاني)` : ''}`,
           date: params.date,
+          isTest: params.isTest,
         });
       });
     }
@@ -783,6 +786,7 @@ export class WorkflowService {
         withholdingRate: withholdingPreviewRate,
         withholdingBase: withholdingEnabled ? subtotal : undefined,
         withholdingReason: withholdingPreviewReason,
+        isTest: params.isTest,
       };
 
       draft.salesInvoices.push(createdInvoice);
@@ -1040,7 +1044,7 @@ export class WorkflowService {
       sourceDocumentType: 'customer_payment',
       sourceDocumentId: paymentId,
       lines: paymentJournalLines,
-    }, params.userId, params.userName);
+    }, params.userId, params.userName, params.isTest);
 
     if (!jvResult.success) return { success: false, error: jvResult.error };
 
@@ -1117,6 +1121,7 @@ export class WorkflowService {
         withholdingDocumentDate: params.withholdingDocumentDate || undefined,
         withholdingInvoiceId,
         withholdingReversedAmountEGP: documentedWithholding > 0 ? 0 : undefined,
+        isTest: params.isTest,
       };
 
       draft.payments.push(createdPayment);
@@ -1248,7 +1253,7 @@ export class WorkflowService {
       sourceDocumentType: 'supplier_payment',
       sourceDocumentId: paymentId,
       lines: journalLines,
-    }, params.userId, params.userName);
+    }, params.userId, params.userName, params.isTest);
 
     if (!jvResult.success) return { success: false, error: jvResult.error };
 
@@ -1308,6 +1313,7 @@ export class WorkflowService {
         reference: params.reference,
         notes: params.notes,
         journalEntryId: jvResult.entry?.id,
+        isTest: params.isTest,
       };
 
       draft.payments.push(createdPayment);
@@ -1370,13 +1376,13 @@ export class WorkflowService {
       date: params.date, reference: params.reference || paymentNumber, description: `${label} ${paymentNumber} - ${supplier.name}${params.notes ? ` - ${params.notes}` : ''}`,
       sourceDocumentType: 'supplier_adjustment', sourceDocumentId: paymentId,
       lines: isDiscount ? [mk('acc-2101', params.amount, 0), mk(params.glAccountId, 0, params.amount)] : [mk(params.glAccountId, params.amount, 0), mk('acc-2101', 0, params.amount)],
-    }, guard.userId, guard.userName);
+    }, guard.userId, guard.userName, params.isTest);
     if (!jv.success) return { success: false, error: jv.error };
     let created: Payment | undefined;
     erpDb.mutate(draft => {
       const sup = draft.suppliers.find(s => s.id === params.supplierId);
       if (sup) sup.currentBalance = (sup.currentBalance || 0) + (isDiscount ? -params.amount : params.amount);
-      created = { id: paymentId, paymentNumber, paymentType: isDiscount ? 'supplier_payment' : 'supplier_charge', partyId: params.supplierId, date: params.date, paymentMethod: 'credit', amount: params.amount, currency: 'EGP', exchangeRate: 1, amountEGP: params.amount, reference: params.reference || paymentNumber, notes: `${label}${params.notes ? `: ${params.notes}` : ''}`, journalEntryId: jv.entry?.id };
+      created = { id: paymentId, paymentNumber, paymentType: isDiscount ? 'supplier_payment' : 'supplier_charge', partyId: params.supplierId, date: params.date, paymentMethod: 'credit', amount: params.amount, currency: 'EGP', exchangeRate: 1, amountEGP: params.amount, reference: params.reference || paymentNumber, notes: `${label}${params.notes ? `: ${params.notes}` : ''}`, journalEntryId: jv.entry?.id, isTest: params.isTest };
       draft.payments.push(created);
       draft.auditLogs.push({ id: generateErpId('aud'), timestamp: new Date().toISOString(), userId: guard.userId || 'usr-admin', userName: guard.userName || 'محاسب', module: 'المدفوعات والموردين', action: 'create', recordId: paymentId, description: `${label} ${paymentNumber} بقيمة ${params.amount.toLocaleString('ar-EG')} ج.م - ${supplier.name}` });
     });
@@ -1414,7 +1420,7 @@ export class WorkflowService {
       description: `تظهير شيك ${cheque.chequeNumber} للمورد ${supplier.name} - ${paymentNumber}`,
       sourceDocumentType: 'supplier_payment', sourceDocumentId: paymentId,
       lines: [mk('acc-2101', '2101', `المورد: ${supplier.name}`, amount, 0), mk(underCollAcc, '1104', 'شيكات تحت التحصيل', 0, amount)],
-    }, guard.userId, guard.userName);
+    }, guard.userId, guard.userName, params.isTest);
     if (!jv.success) return { success: false, error: jv.error };
     let created: Payment | undefined;
     erpDb.mutate(draft => {
@@ -1423,7 +1429,7 @@ export class WorkflowService {
       const c = draft.cheques.find(x => x.id === params.chequeId);
       if (c) { c.status = 'endorsed'; c.statusDate = params.date; c.endorsedToSupplierId = params.supplierId; c.journalEntryId = jv.entry?.id; }
       created = { id: paymentId, paymentNumber, paymentType: 'supplier_payment', partyId: params.supplierId, date: params.date, paymentMethod: 'cheque', chequeId: params.chequeId,
-        amount, currency: 'EGP', exchangeRate: 1, amountEGP: amount, reference: params.reference || `ENDORSE-${cheque.chequeNumber}`, notes: note, journalEntryId: jv.entry?.id };
+        amount, currency: 'EGP', exchangeRate: 1, amountEGP: amount, reference: params.reference || `ENDORSE-${cheque.chequeNumber}`, notes: note, journalEntryId: jv.entry?.id, isTest: params.isTest };
       draft.payments.push(created);
       draft.auditLogs.push({ id: generateErpId('aud'), timestamp: new Date().toISOString(), userId: guard.userId || 'usr-admin', userName: guard.userName || 'النظام', module: 'الشيكات', action: 'create', recordId: params.chequeId, description: `تظهير شيك ${cheque.chequeNumber} للمورد ${supplier.name} بمبلغ ${amount}` });
     });
@@ -1454,7 +1460,7 @@ export class WorkflowService {
     const lines = [...byAcc.entries()].map(([id, v]) => mk(id, v, 0, `${params.description} - ${acc(id)?.nameAr || id}`));
     if (adv > 0) lines.push(mk('acc-1116', 0, adv, 'سلف مستردة من الرواتب'));
     lines.push(mk('acc-2109', 0, net, `صافي الرواتب المستحقة - ${params.description}`));
-    const jv = AccountingEngine.postJournal({ date: params.date, reference: params.reference, description: params.description, sourceDocumentType: 'payroll', sourceDocumentId: generateErpId('pay'), lines }, guard.userId, guard.userName);
+    const jv = AccountingEngine.postJournal({ date: params.date, reference: params.reference, description: params.description, sourceDocumentType: 'payroll', sourceDocumentId: generateErpId('pay'), lines }, guard.userId, guard.userName, params.isTest);
     return jv.success ? { success: true, net } : { success: false, error: jv.error };
   }
 
@@ -1501,7 +1507,7 @@ export class WorkflowService {
           ? [mk(PROV, a, 0), mk('acc-2107', 0, Math.round((a - tuition) * 100) / 100), mk('acc-2108', 0, tuition)]
           : [mk(PROV, a, 0), mk('acc-2107', 0, a)])
         : [mk('acc-2107', a, 0), mk(PROV, 0, a)],
-    }, guard.userId, guard.userName);
+    }, guard.userId, guard.userName, params.isTest);
     if (!jv.success) return { success: false, error: jv.error };
     return { success: true, profitBefore: profit, target, posted: delta };
   }
@@ -1544,6 +1550,9 @@ export class WorkflowService {
     unitPrice: number;
     warehouseId: string; // e.g. wh-local
     date: string;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
   }): { success: boolean; error?: string } {
     const db = erpDb.getSnapshot();
     const custody = db.representativeCustodies.find(c => c.id === params.custodyId && c.status === 'open');
@@ -1608,7 +1617,7 @@ export class WorkflowService {
             description: `صرف من مستودع المنتج التام بعهدة ${custody.custodyNumber}`,
           },
         ],
-      }, 'usr-admin', 'مدير المبيعات');
+      }, params.userId || 'usr-admin', params.userName || 'مدير المبيعات', params.isTest);
       if (!jv.success) return { success: false, error: jv.error || 'تعذر ترحيل قيد تحميل العهدة' };
     }
 
