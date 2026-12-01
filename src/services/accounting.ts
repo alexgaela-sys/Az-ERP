@@ -1,5 +1,5 @@
 // Accounting Engine: Double-Entry Validation, Period Checking, Auto-Posting & Financial Statements
-import { erpDb, generateErpId } from './db';
+import { erpDb, generateErpId, INITIAL_ACCOUNTS, INITIAL_PERIODS } from './db';
 import { JournalEntry, JournalLine, Account, AccountingPeriod, isDebitNatureCategory } from '../types/erp';
 import { AuthorizationService, GuardOptions } from './authorization';
 
@@ -340,6 +340,56 @@ export class AccountingEngine {
     });
 
     return { success: true };
+  }
+
+  /**
+   * YZ open-items #6: a brand-new company (fresh cloud tenant, or a local
+   * install that somehow ended up with an empty chart of accounts — e.g. an
+   * imported backup file that itself had none) has no accounts and no
+   * accounting period to post into. Every posting path (sales, purchases,
+   * payments, manual journals) references fixed default account IDs like
+   * 'acc-1101', so with an empty chart every one of them fails validation —
+   * silently, with no obvious fix inside the app. This is the one-time,
+   * explicit recovery action: load the same default chart of accounts and
+   * accounting period a brand-new install gets automatically
+   * (createEmptyDatabase() in db.ts), without touching anything else.
+   *
+   * Deliberately refuses to run if accounts already exist — this is a
+   * one-time bootstrap for an empty company, never a "reset/merge" tool, so
+   * it can't silently duplicate or clobber a chart someone already built.
+   */
+  public static loadDefaultChartOfAccountsAndPeriod(
+    userId: string = 'usr-admin',
+    userName: string = 'رئيس الحسابات'
+  ): { success: boolean; error?: string; accountsAdded?: number; periodsAdded?: number } {
+    const guard = AuthorizationService.enforce('accounting', 'edit', { userId, userName } as GuardOptions);
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const db = erpDb.getSnapshot();
+    if (db.accounts.length > 0) {
+      return { success: false, error: 'يوجد دليل حسابات بالفعل — هذا الإجراء مخصص فقط لشركة جديدة بدون أي حسابات' };
+    }
+
+    let periodsAdded = 0;
+    erpDb.mutate(draft => {
+      draft.accounts = INITIAL_ACCOUNTS.map(a => ({ ...a }));
+      if (draft.accountingPeriods.length === 0) {
+        draft.accountingPeriods = INITIAL_PERIODS.map(p => ({ ...p }));
+        periodsAdded = draft.accountingPeriods.length;
+      }
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'المحاسبة العامة',
+        action: 'edit',
+        recordId: 'default-chart-bootstrap',
+        description: `تحميل دليل الحسابات الافتراضي (${INITIAL_ACCOUNTS.length} حساب)${periodsAdded ? ` وفتح فترة محاسبية افتراضية (${periodsAdded})` : ''} لشركة جديدة`,
+      });
+    });
+
+    return { success: true, accountsAdded: INITIAL_ACCOUNTS.length, periodsAdded };
   }
 
   /**

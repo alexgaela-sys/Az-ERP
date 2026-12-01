@@ -47,6 +47,23 @@ export const AccountingView: React.FC = () => {
 
   const [formError, setFormError] = useState<string | null>(null);
 
+  // YZ open-items #6: a brand-new company with no chart of accounts can't post
+  // anything (every posting path references fixed account IDs like acc-1101),
+  // and there's no in-app way to fix that other than this one-time action.
+  const [bootstrapBusy, setBootstrapBusy] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const handleLoadDefaultChart = () => {
+    setBootstrapBusy(true);
+    setBootstrapError(null);
+    const res = AccountingEngine.loadDefaultChartOfAccountsAndPeriod();
+    setBootstrapBusy(false);
+    if (!res.success) {
+      setBootstrapError(res.error || 'تعذر تحميل دليل الحسابات الافتراضي');
+      return;
+    }
+    alert(`تم تحميل دليل الحسابات الافتراضي (${res.accountsAdded} حساب)${res.periodsAdded ? ` وفتح فترة محاسبية (${res.periodsAdded})` : ''} بنجاح.`);
+  };
+
   // Reversal state
   const handleReverseJv = (jvId: string) => {
     const reason = prompt('يرجى كتابة سبب إلغاء وعكس القيد المحاسبي:');
@@ -268,6 +285,31 @@ export const AccountingView: React.FC = () => {
 
   return (
     <div className="space-y-6 text-right">
+      {/* YZ open-items #6: new empty company — no chart of accounts yet */}
+      {db.accounts.length === 0 && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-amber-900">
+                لا يوجد دليل حسابات في هذه الشركة بعد — أي عملية ترحيل (فواتير، سندات، قيود) هتفشل لحد ما يتم تحميل دليل الحسابات.
+              </p>
+              <p className="text-xs text-amber-800 mt-1">
+                هذا الإجراء بيحمّل دليل الحسابات الافتراضي (نفس اللي بيتحمّل تلقائيًا عند بدء شركة جديدة) وفترة محاسبية مفتوحة، مرة واحدة فقط.
+              </p>
+              {bootstrapError && <p className="text-xs font-bold text-rose-700 mt-1">{bootstrapError}</p>}
+            </div>
+          </div>
+          <button
+            onClick={handleLoadDefaultChart}
+            disabled={bootstrapBusy}
+            className="shrink-0 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {bootstrapBusy ? 'جاري التحميل...' : 'تحميل دليل الحسابات الافتراضي وفتح فترة محاسبية'}
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
