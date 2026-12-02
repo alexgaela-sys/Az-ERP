@@ -4,7 +4,7 @@ import {
   Layers, RefreshCw, Download, Upload, Check, Plus,
   Trash2, Sparkles, ShieldCheck, AlertTriangle, FileText, UserCheck, Lock, KeyRound
 } from 'lucide-react';
-import { erpDb } from '../../services/db';
+import { erpDb, normalizeStoredDatabase } from '../../services/db';
 import { ProductFamily } from '../../types/erp';
 import { MasterDataService } from '../../services/masterData';
 import { AuthService } from '../../services/auth';
@@ -98,6 +98,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ openTestRunner }) =>
     downloadAnchor.remove();
   };
 
+  // YZ-07 fix. The three problems named in the audit, all in this one
+  // handler:
+  // 1. Only 3 fields (company/accounts/items) were checked — a backup
+  //    missing everything else (customers, invoices, journal entries, …)
+  //    still passed this check.
+  // 2. erpDb.restore(parsed) replaced the WHOLE live database with the raw
+  //    parsed JSON directly, bypassing normalizeStoredDatabase — so any
+  //    collection the file didn't have became `undefined` instead of `[]`,
+  //    and the very first screen that did `db.xxx.map(...)` crashed to a
+  //    blank page. normalizeStoredDatabase already safely defaults every
+  //    missing collection (it does `{ ...createEmptyDatabase(), ...parsed }`
+  //    plus targeted per-field fallbacks) — restoring through it instead
+  //    fixes the blank screen at the root, not just the symptom.
+  // 3. No safety copy of the CURRENT data was taken first, so a bad restore
+  //    had no way back except whatever backup file the user happened to
+  //    still have.
+  const REQUIRED_BACKUP_KEYS: Array<{ key: string; kind: 'array' | 'object' }> = [
+    { key: 'company', kind: 'object' },
+    { key: 'warehouses', kind: 'array' },
+    { key: 'items', kind: 'array' },
+    { key: 'customers', kind: 'array' },
+    { key: 'suppliers', kind: 'array' },
+    { key: 'salesInvoices', kind: 'array' },
+    { key: 'purchaseInvoices', kind: 'array' },
+    { key: 'payments', kind: 'array' },
+    { key: 'accounts', kind: 'array' },
+    { key: 'journalEntries', kind: 'array' },
+    { key: 'accountingPeriods', kind: 'array' },
+    { key: 'users', kind: 'array' },
+    { key: 'inventoryTransactions', kind: 'array' },
+  ];
+
+  const validateBackupFile = (parsed: unknown): string[] => {
+    const problems: string[] = [];
+    if (!parsed || typeof parsed !== 'object') {
+      return ['الملف ليس بصيغة نسخة احتياطية صالحة (JSON غير سليم)'];
+    }
+    const obj = parsed as Record<string, unknown>;
+    for (const { key, kind } of REQUIRED_BACKUP_KEYS) {
+      const val = obj[key];
+      if (val === undefined || val === null) {
+        problems.push(`الحقل المفقود: ${key}`);
+      } else if (kind === 'array' && !Array.isArray(val)) {
+        problems.push(`الحقل غير سليم (يجب أن يكون قائمة): ${key}`);
+      } else if (kind === 'object' && (typeof val !== 'object' || Array.isArray(val))) {
+        problems.push(`الحقل غير سليم: ${key}`);
+      }
+    }
+    return problems;
+  };
+
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -106,17 +157,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ openTestRunner }) =>
     reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
-        if (parsed.company && parsed.accounts && parsed.items) {
-          if (confirm('تأكيد استعادة النسخة الاحتياطية؟ سيتم تحديث قاعدة البيانات الحالية.')) {
-            erpDb.restore(parsed);
-            setDataMessage('تمت استعادة النسخة الاحتياطية بنجاح.');
-            setTimeout(() => setDataMessage(null), 4000);
-          }
-        } else {
-          alert('ملف النسخة الاحتياطية غير صالح');
+        const problems = validateBackupFile(parsed);
+        if (problems.length > 0) {
+          alert(
+            `تم رفض ملف النسخة الاحتياطية لأنه غير مكتمل أو غير صالح، ولن يتم تنفيذ الاستعادة حفاظاً على البيانات الحالية.\n\nالمشاكل المكتشفة:\n${problems.join('\n')}`
+          );
+          e.target.value = '';
+          return;
+        }
+
+        if (confirm('تأكيد استعادة النسخة الاحتياطية؟ سيتم تحديث قاعدة البيانات الحالية. سيتم أولاً تنزيل نسخة أمان من البيانات الحالية تلقائياً قبل الاستعادة.')) {
+          // Safety backup of the CURRENT data, downloaded automatically
+          // before touching anything, so the restore is always reversible.
+          const safetyStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(db, null, 2));
+          const safetyAnchor = document.createElement('a');
+          safetyAnchor.setAttribute('href', safetyStr);
+          safetyAnchor.setAttribute('download', `yz_erp_safety_before_restore_${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+          document.body.appendChild(safetyAnchor);
+          safetyAnchor.click();
+          safetyAnchor.remove();
+
+          // Restore THROUGH normalizeStoredDatabase, not raw JSON, so any
+          // collection missing from an older/partial-but-valid backup is
+          // safely defaulted instead of becoming undefined.
+          const normalized = normalizeStoredDatabase(parsed);
+          erpDb.restore(normalized);
+          setDataMessage('تمت استعادة النسخة الاحتياطية بنجاح، وتم تنزيل نسخة أمان من البيانات السابقة قبل الاستعادة.');
+          setTimeout(() => setDataMessage(null), 6000);
         }
       } catch (err) {
-        alert('حدث خطأ في قراءة ملف النسخة الاحتياطية');
+        alert('حدث خطأ في قراءة ملف النسخة الاحتياطية، ولم يتم تنفيذ أي استعادة');
+      } finally {
+        e.target.value = '';
       }
     };
     reader.readAsText(file);

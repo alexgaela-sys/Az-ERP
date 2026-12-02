@@ -1753,19 +1753,32 @@ export function applyUomMigration(db: ERPDatabaseSchema): ERPDatabaseSchema {
  */
 export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
   
-  // Clean and prepare users: ensure single admin 'admin' with password '12345'
+  // Clean and prepare users: ensure a single 'admin' account always exists,
+  // always Super Admin and always active.
+  //
+  // YZ-05 fix: this used to force adminUser.password = '12345' on EVERY load
+  // (every app open, cloud sync, backup restore) — silently undoing any
+  // password the admin had actually set, every single time. Now the
+  // password is only ever defaulted when the admin account doesn't already
+  // have one (a brand-new user object with no password field at all); an
+  // existing password, whatever it is, is left untouched.
+  //
+  // YZ-06 fix: the previous filter below dropped ANY user named exactly
+  // 'accountant', 'production' or 'warehouse' on every load, even real
+  // accounts the company created with those usernames — so they'd vanish
+  // the moment the app reloaded. Real users are never deleted here; only
+  // true demo/seed rows (isTest / [بيانات تجريبية] marked) are dropped.
   let loadedUsers: User[] = Array.isArray(parsed.users) ? parsed.users : [];
   let adminUser = loadedUsers.find(u => u.username?.toLowerCase() === 'admin');
-  
+
   if (adminUser) {
-    adminUser.password = '12345';
+    if (!adminUser.password) adminUser.password = '12345';
     adminUser.role = 'Super Admin';
     adminUser.name = 'المشرف العام (Admin)';
     adminUser.active = true;
-    // Only keep admin if previous users were demo/test users
-    loadedUsers = [adminUser, ...loadedUsers.filter(u => u.username !== 'admin' && !['accountant', 'production', 'warehouse'].includes(u.username))];
+    loadedUsers = [adminUser, ...loadedUsers.filter(u => u.id !== adminUser!.id && !(u as any).isTest)];
   } else {
-    loadedUsers = [...INITIAL_USERS];
+    loadedUsers = [...INITIAL_USERS, ...loadedUsers.filter(u => !(u as any).isTest)];
   }
 
   // Clean items: if loaded items are empty or contain old fake product names, migrate to exact SnakDip products
@@ -1889,14 +1902,44 @@ class ERPDatabaseService {
     return fresh;
   }
 
+  // YZ-08 fix: a failed localStorage write (quota exceeded, private-browsing
+  // restrictions, etc.) used to be logged to the console only — nothing told
+  // the user their changes weren't actually persisted, so a reload could
+  // silently discard real work with zero warning. lastSaveError now holds a
+  // user-facing Arabic message whenever the MOST RECENT save attempt failed,
+  // and is cleared the moment a save succeeds again; notify() (already
+  // called on every mutation) makes the existing erpDb.subscribe() listeners
+  // re-render, so the UI can show a persistent warning banner from this flag
+  // without any new plumbing.
+  private _lastSaveError: string | null = null;
+
+  public getLastSaveError(): string | null {
+    return this._lastSaveError;
+  }
+
+  // notify() is what CALLS saveToStorage(); calling notify() again from
+  // inside saveToStorage() would recurse forever, so a save-status change
+  // tells the already-subscribed listeners directly instead.
+  private notifyListenersOnly() {
+    this.listeners.forEach((listener) => {
+      try { listener(); } catch (err) { console.error('Error in database subscriber:', err); }
+    });
+  }
+
   private saveToStorage(data: ERPDatabaseSchema) {
     if (CLOUD_STORAGE_MODE || this.cloud) return; // the cloud store is the only copy
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        if (this._lastSaveError) {
+          this._lastSaveError = null;
+          this.notifyListenersOnly();
+        }
       }
     } catch (e) {
       console.error('Failed to save to localStorage:', e);
+      this._lastSaveError = 'فشل حفظ البيانات محلياً (قد تكون مساحة التخزين ممتلئة أو المتصفح في وضع التصفح الخاص). آخر تعديلاتك قد لا تكون محفوظة — نزّل نسخة احتياطية فوراً من إعدادات النظام.';
+      this.notifyListenersOnly();
     }
   }
 

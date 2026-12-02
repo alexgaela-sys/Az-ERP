@@ -570,9 +570,17 @@ export class WorkflowService {
     // F20: goods issued from a representative custody relieve the custody account
     // (1107) — the finished-goods warehouse stock was already relieved when the
     // goods were LOADED to the representative, so it must NOT be relieved twice.
+    //
+    // YZ-04 fix: which finished-goods INVENTORY account gets relieved must follow
+    // the WAREHOUSE the stock actually physically left (warehouse.type), not the
+    // invoice's sales channel. An export-channel invoice fulfilled from the local
+    // warehouse (wh-local) must relieve 1109, not 1110 — crediting 1110 regardless
+    // of channel silently drained the export warehouse's GL balance for goods that
+    // never left it, while the local warehouse's GL balance stayed overstated.
+    const isExportWarehouseStock = stockSource !== 'rep_custody' && warehouse?.type === 'export_finished';
     const finishedInvAcc = stockSource === 'rep_custody'
       ? AccountingEngine.getMappedAccountId('rep_custody', 'acc-1107')
-      : AccountingEngine.getMappedAccountId(params.channel === 'export' ? 'inventory_finished_export' : 'inventory_finished_local', 'acc-1109');
+      : AccountingEngine.getMappedAccountId(isExportWarehouseStock ? 'inventory_finished_export' : 'inventory_finished_local', isExportWarehouseStock ? 'acc-1110' : 'acc-1109');
 
     const subtotalEGP = subtotal * (params.currency === 'USD' ? params.exchangeRate : 1);
     const vatEGP = vatAmount * (params.currency === 'USD' ? params.exchangeRate : 1);
@@ -640,8 +648,8 @@ export class WorkflowService {
         id: '',
         journalEntryId: '',
         accountId: finishedInvAcc,
-        accountCode: stockSource === 'rep_custody' ? '1107' : (params.channel === 'export' ? '1110' : '1109'),
-        accountNameAr: stockSource === 'rep_custody' ? 'عهد مناديب المبيعات (بضائع ونقدية)' : (params.channel === 'export' ? 'مخزون الإنتاج التام - تصدير' : 'مخزون الإنتاج التام - محلي'),
+        accountCode: stockSource === 'rep_custody' ? '1107' : (isExportWarehouseStock ? '1110' : '1109'),
+        accountNameAr: stockSource === 'rep_custody' ? 'عهد مناديب المبيعات (بضائع ونقدية)' : (isExportWarehouseStock ? 'مخزون الإنتاج التام - تصدير' : 'مخزون الإنتاج التام - محلي'),
         debit: 0,
         credit: cogsTotalEGP,
         currency: 'EGP' as const,
@@ -986,11 +994,57 @@ export class WorkflowService {
     // never reduced by the withholding preview, so the receivable credit here is
     // the total settlement (cash + documented withholding). The withholding is a
     // SEPARATE asset leg, not a VAT account and not a sales discount.
+    // YZ-02 fix: a bank receipt used to always debit a hardcoded GL account
+    // (acc-1102) regardless of which bank account the user actually selected
+    // (params.bankAccountId) — so every bank's cash landed in the same GL
+    // account no matter which real bank it was deposited to, even though the
+    // bank's own currentBalance (updated further below) was already credited
+    // correctly to the selected bank. Fixed the same way recordExportCollection()
+    // resolves a bank's GL account: look up the selected BankAccount record and
+    // debit ITS OWN glAccountId, with acc-1102 only as a last-resort fallback
+    // for callers that don't provide a bankAccountId.
     let debitCashAcc = 'acc-1101'; // cash
-    if (params.paymentMethod === 'bank') debitCashAcc = 'acc-1102';
+    let selectedBank: typeof db.bankAccounts[number] | undefined;
+    if (params.paymentMethod === 'bank') {
+      selectedBank = params.bankAccountId ? db.bankAccounts.find(b => b.id === params.bankAccountId) : undefined;
+      if (params.bankAccountId && !selectedBank) {
+        return { success: false, error: 'الحساب البنكي المحدد غير موجود' };
+      }
+      debitCashAcc = selectedBank?.glAccountId || 'acc-1102';
+    }
     if (params.paymentMethod === 'cheque') debitCashAcc = 'acc-1104';
 
     const creditAcc = customer.currency === 'USD' ? 'acc-1106' : 'acc-1105';
+
+    // YZ-01 fix: a USD cash/bank/cheque receipt used to always credit the
+    // receivable at the RECEIPT's own exchange rate (same as the cash debit),
+    // so debit == credit by construction and NO currency difference was ever
+    // recognized — even when the receipt's rate differs from the rate the
+    // original invoice was booked at. The customer's own USD-denominated
+    // balance (updated below) was already correct either way, but the GL
+    // account (acc-1106) silently drifted from reality forever. Fixed the
+    // same way recordExportCollection() already handles this for export
+    // shipments: when the receipt clearly settles ONE specific previously-
+    // posted USD sales invoice, credit the receivable at THAT invoice's own
+    // historical rate and post the difference as a recognized FX gain/loss
+    // line. With no single invoice to anchor to (advance payment, several
+    // invoices, unspecified), there is no historical rate to compare against,
+    // so behavior is unchanged — no FX difference is invented.
+    let fxDifference = 0;
+    let receivableCreditEGP = totalSettledEGP;
+    if (params.currency === 'USD') {
+      const singleInvoiceId = params.allocatedInvoiceIds && params.allocatedInvoiceIds.length === 1
+        ? params.allocatedInvoiceIds[0]
+        : undefined;
+      const anchorInvoice = singleInvoiceId
+        ? db.salesInvoices.find(i => i.id === singleInvoiceId && i.customerId === params.customerId && i.currency === 'USD' && i.exchangeRate)
+        : undefined;
+      if (anchorInvoice) {
+        const bookedEGP = params.amount * anchorInvoice.exchangeRate!;
+        fxDifference = cashAmountEGP - bookedEGP; // positive = gain, negative = loss
+        receivableCreditEGP = bookedEGP;
+      }
+    }
 
     const paymentJournalLines: JLine[] = [
       // Cash / bank / cheque leg (only what is actually received)
@@ -998,8 +1052,11 @@ export class WorkflowService {
         id: '',
         journalEntryId: '',
         accountId: debitCashAcc,
-        accountCode: debitCashAcc === 'acc-1101' ? '1101' : debitCashAcc === 'acc-1102' ? '1102' : '1104',
-        accountNameAr: debitCashAcc === 'acc-1101' ? 'الخزينة الرئيسية' : debitCashAcc === 'acc-1102' ? 'البنك' : 'شيكات تحت التحصيل',
+        accountCode: db.accounts.find(a => a.id === debitCashAcc)?.code
+          || (debitCashAcc === 'acc-1101' ? '1101' : debitCashAcc === 'acc-1104' ? '1104' : '1102'),
+        accountNameAr: params.paymentMethod === 'bank'
+          ? (selectedBank ? `البنك: ${selectedBank.bankName} (${selectedBank.accountNumber})` : 'البنك')
+          : (debitCashAcc === 'acc-1101' ? 'الخزينة الرئيسية' : 'شيكات تحت التحصيل'),
         debit: cashAmountEGP,
         credit: 0,
         currency: params.currency,
@@ -1021,7 +1078,8 @@ export class WorkflowService {
         exchangeRate: 1,
         description: `خصم تحت حساب ضريبة الدخل (خصم من المنبع) المُوثَّق في سند ${paymentNumber}${params.withholdingCertificateNo ? ` (شهادة/مرجع ${params.withholdingCertificateNo})` : ''}${params.withholdingDocumentDate ? ` بتاريخ ${params.withholdingDocumentDate}` : ''}`,
       }] : []),
-      // Receivable credit: full settled amount
+      // Receivable credit: full settled amount (at the anchor invoice's
+      // historical rate when one was identified — see YZ-01 fix above)
       {
         id: '',
         journalEntryId: '',
@@ -1029,12 +1087,28 @@ export class WorkflowService {
         accountCode: customer.currency === 'USD' ? '1106' : '1105',
         accountNameAr: `العميل: ${customer.name}`,
         debit: 0,
-        credit: totalSettledEGP,
+        credit: fxDifference !== 0 ? receivableCreditEGP + documentedWithholding : totalSettledEGP,
         currency: params.currency,
         originalAmount: params.amount,
         exchangeRate: params.exchangeRate,
         description: `سدادجزئي/كلي لحساب العميل ${customer.name}${documentedWithholding > 0 ? ' (بالإضافة إلى الخصم الموثق)' : ''}`,
       },
+      // YZ-01 fix: recognized currency difference leg (only when a single
+      // USD invoice was identified as the settlement anchor and its
+      // historical rate differs from today's receipt rate)
+      ...(fxDifference !== 0 ? [{
+        id: '',
+        journalEntryId: '',
+        accountId: AccountingEngine.getMappedAccountId(fxDifference > 0 ? 'fx_gain' : 'fx_loss', fxDifference > 0 ? 'acc-4105' : 'acc-7101'),
+        accountCode: fxDifference > 0 ? '4105' : '7101',
+        accountNameAr: fxDifference > 0 ? 'أرباح فروق عملة' : 'خسائر فروق عملة',
+        debit: fxDifference > 0 ? 0 : Math.abs(fxDifference),
+        credit: fxDifference > 0 ? fxDifference : 0,
+        currency: 'EGP' as const,
+        originalAmount: Math.abs(fxDifference),
+        exchangeRate: 1,
+        description: `${fxDifference > 0 ? 'أرباح' : 'خسائر'} فروق صرف على سند تحصيل ${paymentNumber} من العميل ${customer.name}`,
+      }] : []),
     ];
 
     const jvResult = AccountingEngine.postJournal({
@@ -1213,8 +1287,21 @@ export class WorkflowService {
     // Debit: Trade Payables (Supplier)
     // Credit: Cash / Bank / Cheques Payable
     const debitAcc = 'acc-2101'; // supplier
+    // YZ-02 fix (same bug as recordCustomerPayment): a bank payment to a
+    // supplier used to always credit hardcoded acc-1102 no matter which real
+    // bank account was selected (params.bankAccountId), even though that
+    // bank's own currentBalance was already debited correctly below. Resolve
+    // the selected bank's own GL account instead, exactly like
+    // recordCustomerPayment / recordExportCollection do.
     let creditAcc = 'acc-1101'; // cash
-    if (params.paymentMethod === 'bank') creditAcc = 'acc-1102';
+    let selectedBank: typeof db.bankAccounts[number] | undefined;
+    if (params.paymentMethod === 'bank') {
+      selectedBank = params.bankAccountId ? db.bankAccounts.find(b => b.id === params.bankAccountId) : undefined;
+      if (params.bankAccountId && !selectedBank) {
+        return { success: false, error: 'الحساب البنكي المحدد غير موجود' };
+      }
+      creditAcc = selectedBank?.glAccountId || 'acc-1102';
+    }
     if (params.paymentMethod === 'cheque') creditAcc = 'acc-2102'; // issued cheque
 
     const journalLines = [
@@ -1235,8 +1322,11 @@ export class WorkflowService {
         id: '',
         journalEntryId: '',
         accountId: creditAcc,
-        accountCode: creditAcc === 'acc-1101' ? '1101' : creditAcc === 'acc-1102' ? '1102' : '2102',
-        accountNameAr: creditAcc === 'acc-1101' ? 'الخزينة الرئيسية' : creditAcc === 'acc-1102' ? 'البنك' : 'أوراق دفع (شيكات صادرة)',
+        accountCode: db.accounts.find(a => a.id === creditAcc)?.code
+          || (creditAcc === 'acc-1101' ? '1101' : creditAcc === 'acc-2102' ? '2102' : '1102'),
+        accountNameAr: params.paymentMethod === 'bank'
+          ? (selectedBank ? `البنك: ${selectedBank.bankName} (${selectedBank.accountNumber})` : 'البنك')
+          : (creditAcc === 'acc-1101' ? 'الخزينة الرئيسية' : 'أوراق دفع (شيكات صادرة)'),
         debit: 0,
         credit: amountEGP,
         currency: params.currency,
@@ -2830,10 +2920,32 @@ export class WorkflowService {
     // Pre-compute lines & validate, then execute movement + journal atomically per variance line
     const movementsToExecute: Array<{ itemId: string; qty: number; unitCost: number; direction: 'in' | 'out' }> = [];
 
+    // YZ-10 fix. Two problems with the raw screen input:
+    // 1. physicalQuantity came straight from the count form with no sane
+    //    bound at all — a typo or a stray extra digit (tested with values up
+    //    to 1e9) posted a shortage/overage settlement of that size.
+    // 2. systemQuantity was whatever the UI captured when the count MODAL
+    //    was opened, which can go stale by the time it's actually posted
+    //    (other movements may happen in between) — the same staleness this
+    //    function already guards against for 'out' availability (YZ-09), but
+    //    the variance itself was still computed from the possibly-stale
+    //    screen value, not the real number at posting time.
+    // Fix: recompute systemQuantity authoritatively here, from the engine,
+    // at the moment of posting — and reject a physicalQuantity outside a
+    // generous but sane bound (a single production facility's realistic
+    // physical count, never a typo-scale number).
+    const MAX_SANE_COUNT_QUANTITY = 10_000_000; // generous ceiling, well below the 1e9 that used to pass silently
     for (const l of params.lines) {
       const item = db.items.find(i => i.id === l.itemId);
       if (!item) return { success: false, error: `صنف الجرد غير معرف (${l.itemId})` };
-      const varianceQty = l.physicalQuantity - l.systemQuantity;
+      if (!Number.isFinite(l.physicalQuantity) || l.physicalQuantity < 0 || l.physicalQuantity > MAX_SANE_COUNT_QUANTITY) {
+        return {
+          success: false,
+          error: `كمية الجرد الفعلي للصنف (${item.nameAr}) غير منطقية (${l.physicalQuantity}). يجب أن تكون رقماً موجباً ولا تتجاوز ${MAX_SANE_COUNT_QUANTITY.toLocaleString('ar-EG')}.`,
+        };
+      }
+      const liveSystemQuantity = InventoryEngine.getItemBalance(l.itemId, params.warehouseId);
+      const varianceQty = l.physicalQuantity - liveSystemQuantity;
       if (varianceQty === 0) continue;
       hasVariance = true;
 
@@ -2863,7 +2975,7 @@ export class WorkflowService {
         countId,
         itemId: l.itemId,
         batchNumber: l.batchNumber,
-        systemQuantity: l.systemQuantity,
+        systemQuantity: liveSystemQuantity,
         physicalQuantity: l.physicalQuantity,
         varianceQuantity: varianceQty,
         unitCost,
@@ -2929,9 +3041,37 @@ export class WorkflowService {
         : jl(invAccId, netAbs, 0, netAbs, 1, 'EGP', `جرد ${countNumber} - زيادة مخزون بالمستودع ${warehouse.nameAr}`),
     ];
 
-    // Execute stock movements FIRST (they validate stock), then journal; if journal fails, revert not needed
-    // because movements already validated; but for safety, post journal before movement mutate is impossible
-    // (engine is atomic per movement). We post journal first: if it fails, nothing changed.
+    // YZ-09 fix. The code used to post the JOURNAL ENTRY first, then loop
+    // over the stock movements — despite a comment above (now corrected)
+    // claiming the opposite order. A shortage count can legitimately produce
+    // an 'out' movement bigger than the stock actually on hand right now
+    // (e.g. other movements happened between preparing and posting the
+    // count, or systemQuantity was stale) — InventoryEngine.recordMovement
+    // then correctly refuses it, but by then the journal entry was ALREADY
+    // committed to the books with no InventoryCount document behind it at
+    // all (that record is only created after the movement loop succeeds):
+    // a phantom GL entry nothing in the app points to or can clean up.
+    //
+    // Fix: validate every 'out' movement's quantity against the item's real
+    // current balance in this warehouse BEFORE posting anything — using the
+    // exact same total-availability check recordMovement itself relies on
+    // (FIFO never fails for a quantity that doesn't exceed the total
+    // balance, since no specific batch is targeted here). Only once every
+    // line is confirmed postable do we post the journal, then execute the
+    // movements it describes.
+    for (const m of movementsToExecute) {
+      if (m.direction === 'out') {
+        const available = InventoryEngine.getItemBalance(m.itemId, params.warehouseId);
+        if (m.qty > available) {
+          const item = db.items.find(i => i.id === m.itemId);
+          return {
+            success: false,
+            error: `لا يمكن ترحيل جرد الصنف (${item?.nameAr || m.itemId}) في ${warehouse.nameAr}: الرصيد الفعلي المتاح الآن (${available}) أقل من كمية العجز المطلوب تسويتها (${m.qty}). يرجى تحديث بيانات الجرد قبل الترحيل.`,
+          };
+        }
+      }
+    }
+
     const jv = AccountingEngine.postJournal({
       date: params.date,
       reference: countNumber,

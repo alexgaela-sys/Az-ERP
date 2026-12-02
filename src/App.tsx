@@ -178,8 +178,33 @@ export function App() {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
+  // YZ-08: a failed local save is now surfaced here, instead of only in the
+  // console, as a persistent banner the user can't miss — with a one-click
+  // way to get their current data out immediately.
+  const saveError = erpDb.getLastSaveError();
+
   return (
     <div className="min-h-screen bg-cream-100 text-ink-900 font-sans flex flex-col antialiased" dir="rtl">
+      {saveError && (
+        <div className="bg-red-600 text-white text-sm font-semibold px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-50" role="alert">
+          <span>⚠️ {saveError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(erpDb.getSnapshot(), null, 2));
+              const a = document.createElement('a');
+              a.setAttribute('href', dataStr);
+              a.setAttribute('download', `yz_erp_emergency_backup_${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            }}
+            className="bg-white text-red-700 px-3 py-1 rounded font-bold hover:bg-red-50 whitespace-nowrap"
+          >
+            تنزيل نسخة احتياطية الآن
+          </button>
+        </div>
+      )}
       {/* Sidebar */}
       <Sidebar
         activeTab={activeTab}
