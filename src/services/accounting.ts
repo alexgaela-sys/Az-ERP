@@ -1,5 +1,5 @@
 // Accounting Engine: Double-Entry Validation, Period Checking, Auto-Posting & Financial Statements
-import { erpDb, generateErpId, INITIAL_ACCOUNTS, INITIAL_PERIODS } from './db';
+import { erpDb, generateErpId, INITIAL_ACCOUNTS, buildInitialPeriods } from './db';
 import { JournalEntry, JournalLine, Account, AccountingPeriod, isDebitNatureCategory } from '../types/erp';
 import { AuthorizationService, GuardOptions } from './authorization';
 
@@ -37,7 +37,15 @@ export class AccountingEngine {
       if (closedConflict) {
         return { isOpen: false, period: closedConflict, errorAr: `لا يمكن ترحيل قيود في فترة مالية مغلقة (${closedConflict.nameAr})` };
       }
-      return { isOpen: true }; // Open by default if unassigned
+      // YZ-41 (قرار عبدالله، 5 ديسمبر): a date that NO accounting period covers
+      // must be REJECTED, not posted silently. "Open by default" meant a
+      // document dated in a month nobody ever opened (or opened wrongly) landed
+      // in the ledger with no period governing it, and no closing could ever
+      // cover it. The message names the exact date and the way out.
+      return {
+        isOpen: false,
+        errorAr: `لا توجد فترة مالية تغطي تاريخ المستند (${dateStr}) — افتح فترة مالية تغطي التاريخ ده من تبويب "الفترات المالية والإقفال" قبل الترحيل`,
+      };
     }
 
     if (matchedPeriod.isClosed) {
@@ -389,6 +397,76 @@ export class AccountingEngine {
   }
 
   /**
+   * YZ-41: opening a period is what makes the "no period → reject" rule usable.
+   * Before this there was no way at all to create a period from inside the app
+   * (the only ones that ever existed were the hardcoded seed), so a document
+   * dated in a new month could never be posted.
+   * Guarded like the other period actions ('edit' on accounting).
+   */
+  public static createAccountingPeriod(params: {
+    code?: string;
+    nameAr?: string;
+    startDate: string;
+    endDate: string;
+    userId?: string;
+    userName?: string;
+  }): { success: boolean; period?: AccountingPeriod; error?: string } {
+    const guard = AuthorizationService.enforce('accounting', 'edit', { userId: params.userId, userName: params.userName } as GuardOptions);
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const start = new Date(params.startDate);
+    const end = new Date(params.endDate);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+      return { success: false, error: 'تاريخ بداية أو نهاية الفترة غير صحيح' };
+    }
+    if (end < start) {
+      return { success: false, error: 'تاريخ نهاية الفترة لا يمكن أن يكون قبل تاريخ بدايتها' };
+    }
+
+    const db = erpDb.getSnapshot();
+    const startIso = params.startDate.slice(0, 10);
+    const endIso = params.endDate.slice(0, 10);
+    const overlap = db.accountingPeriods.find(p => {
+      const ps = p.startDate.slice(0, 10);
+      const pe = p.endDate.slice(0, 10);
+      return startIso <= pe && endIso >= ps;
+    });
+    if (overlap) {
+      return { success: false, error: `الفترة متداخلة مع فترة موجودة بالفعل (${overlap.nameAr}: ${overlap.startDate} → ${overlap.endDate})` };
+    }
+
+    const code = (params.code || startIso.slice(0, 7)).trim();
+    if (db.accountingPeriods.some(p => p.code === code)) {
+      return { success: false, error: `كود الفترة (${code}) مستخدم بالفعل` };
+    }
+
+    const period: AccountingPeriod = {
+      id: generateErpId('per'),
+      code,
+      nameAr: (params.nameAr || `فترة ${startIso.slice(0, 7)}`).trim(),
+      startDate: startIso,
+      endDate: endIso,
+      isClosed: false,
+    };
+
+    erpDb.mutate(draft => {
+      draft.accountingPeriods.push(period);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'المحاسبة العامة',
+        action: 'create',
+        recordId: period.id,
+        description: `فتح فترة مالية جديدة ${period.nameAr} (${period.startDate} → ${period.endDate})`,
+      });
+    });
+
+    return { success: true, period };
+  }
+
+  /**
    * YZ open-items #6: a brand-new company (fresh cloud tenant, or a local
    * install that somehow ended up with an empty chart of accounts — e.g. an
    * imported backup file that itself had none) has no accounts and no
@@ -420,7 +498,7 @@ export class AccountingEngine {
     erpDb.mutate(draft => {
       draft.accounts = INITIAL_ACCOUNTS.map(a => ({ ...a }));
       if (draft.accountingPeriods.length === 0) {
-        draft.accountingPeriods = INITIAL_PERIODS.map(p => ({ ...p }));
+        draft.accountingPeriods = buildInitialPeriods();
         periodsAdded = draft.accountingPeriods.length;
       }
       draft.auditLogs.push({

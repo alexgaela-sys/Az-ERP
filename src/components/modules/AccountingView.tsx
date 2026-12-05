@@ -131,6 +131,25 @@ export const AccountingView: React.FC = () => {
     setShowAddJvModal(false);
   };
 
+  // YZ-41: opening a new period. The posting rule now rejects any date that no
+  // period covers, so this is the way out — pick a month and open it.
+  const [newPeriodMonth, setNewPeriodMonth] = useState<string>(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const handleCreatePeriod = () => {
+    const [y, m] = newPeriodMonth.split('-').map(Number);
+    if (!y || !m) { alert('اختر الشهر أولاً'); return; }
+    const lastDay = new Date(y, m, 0).getDate();
+    const res = AccountingEngine.createAccountingPeriod({
+      startDate: `${newPeriodMonth}-01`,
+      endDate: `${newPeriodMonth}-${String(lastDay).padStart(2, '0')}`,
+      userId: 'usr-admin',
+      userName: 'رئيس الحسابات',
+    });
+    if (!res.success) alert(res.error || 'تعذر فتح الفترة المالية');
+  };
+
   const handleTogglePeriod = (periodId: string) => {
     // F15: period close/open goes through the guarded AccountingEngine API
     // (AuthorizationService 'accounting:cancel'), never a direct UI mutation.
@@ -734,6 +753,25 @@ export const AccountingView: React.FC = () => {
               <h3 className="font-bold text-xs text-slate-800">إدارة الفترات المالية والإقفال المحاسبي</h3>
               <p className="text-[11px] text-slate-500">منع الترحيل نهائياً على الفترات المغلقة وإقفال الأرباح المرحلة</p>
             </div>
+          </div>
+
+          <div className="p-3 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2 text-xs">
+            <Calendar className="w-4 h-4 text-slate-500" />
+            <span className="font-bold text-slate-700">فتح فترة مالية جديدة:</span>
+            <input
+              type="month"
+              value={newPeriodMonth}
+              onChange={e => setNewPeriodMonth(e.target.value)}
+              className="border border-slate-300 rounded-lg px-2 py-1 text-xs"
+            />
+            <button
+              onClick={handleCreatePeriod}
+              className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              فتح الفترة
+            </button>
+            <span className="text-[11px] text-slate-500">أي تاريخ خارج الفترات المعروضة مرفوض عند الترحيل</span>
           </div>
 
           <table className="w-full text-right text-xs">
