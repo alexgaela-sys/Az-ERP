@@ -165,11 +165,14 @@ export class DocumentAdminService {
       }
 
       // party balances (the same single movement the document made)
-      if (kind === 'sales_invoice' && doc!.paymentMethod === 'credit') {
+      // YZ-33: a cheque-method invoice carries the party balance exactly like a
+      // credit one (the GL line is the receivable/payable until the cheque is
+      // registered), so its cancellation must release it the same way.
+      if (kind === 'sales_invoice' && (doc!.paymentMethod === 'credit' || doc!.paymentMethod === 'cheque')) {
         const c = draft.customers.find(x => x.id === doc!.customerId);
         if (c) c.currentBalance = r2((c.currentBalance || 0) - doc!.totalAmount);
       }
-      if (kind === 'purchase_invoice' && doc!.paymentMethod === 'credit') {
+      if (kind === 'purchase_invoice' && (doc!.paymentMethod === 'credit' || doc!.paymentMethod === 'cheque')) {
         const s = draft.suppliers.find(x => x.id === doc!.supplierId);
         if (s) s.currentBalance = r2((s.currentBalance || 0) - doc!.totalAmountEGP);
       }

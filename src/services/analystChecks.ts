@@ -682,13 +682,22 @@ export function checkLedgerReconciliation(db: ERPDatabaseSchema): AnalystCheckRe
     const r = c.currency === 'USD' ? rate : 1;
     return s + (c.currentBalance || 0) * r;
   }, 0);
-  const receivablesDiff = Math.abs(glReceivablesTotal - subledgerReceivablesTotal);
+  // YZ-35: a credit SCRAP sale has no registered buyer by design (the document
+  // carries only buyerName), so its receivable legitimately sits in 1105 with no
+  // customer card behind it. It is a documented reconciling item, not a drift:
+  // counting it on the subledger side keeps the comparison like-for-like, and
+  // the amount is reported so nobody has to guess where the difference went.
+  const unregisteredScrapReceivable = (db.scrapSales || [])
+    .filter(x => x.status === 'posted' && x.paymentMethod === 'credit')
+    .reduce((sum, x) => sum + (x.totalValue || 0), 0);
+  const subledgerWithScrap = subledgerReceivablesTotal + unregisteredScrapReceivable;
+  const receivablesDiff = Math.abs(glReceivablesTotal - subledgerWithScrap);
   if (receivablesDiff > 1) {
     results.push({
       check: 'ledger_customer_receivables_mismatch',
       severity: 'warn',
-      facts: { glReceivablesTotal, subledgerReceivablesTotal, diff: receivablesDiff },
-      text: `أرصدة العملاء في دليل الحسابات (1105+1106 = ${EGP(glReceivablesTotal)} ج.م) لا تطابق إجمالي أرصدة كروت العملاء (${EGP(subledgerReceivablesTotal)} ج.م) — فرق ${EGP(receivablesDiff)} ج.م. راجع فواتير بعملاء محذوفين أو قيود يدوية على حساب العملاء.`,
+      facts: { glReceivablesTotal, subledgerReceivablesTotal, unregisteredScrapReceivable, diff: receivablesDiff },
+      text: `أرصدة العملاء في دليل الحسابات (1105+1106 = ${EGP(glReceivablesTotal)} ج.م) لا تطابق إجمالي أرصدة كروت العملاء (${EGP(subledgerReceivablesTotal)} ج.م) + ذمم بيع سكراب آجل لمشترٍ غير مسجل (${EGP(unregisteredScrapReceivable)} ج.م) — فرق ${EGP(receivablesDiff)} ج.م. راجع فواتير بعملاء محذوفين أو قيود يدوية على حساب العملاء.`,
       link: { kind: 'account', id: 'acc-1105' },
     });
   }
@@ -701,13 +710,50 @@ export function checkLedgerReconciliation(db: ERPDatabaseSchema): AnalystCheckRe
     .filter(a => INVENTORY_ACCOUNT_IDS.includes(a.id))
     .reduce((s, a) => s + (a.currentBalance || 0), 0);
   const physicalInventoryTotal = db.batches.reduce((s, b) => s + (b.quantity || 0) * (b.unitCost || 0), 0);
-  const inventoryDiff = Math.abs(glInventoryTotal - physicalInventoryTotal);
+  // YZ-34: account 1107 (rep custody) carries goods that are NOT in batches, so
+  // it is excluded from the valuation comparison above — but it must be zero
+  // whenever no custody is open. A negative balance there means custody goods
+  // were relieved twice (sale COGS + shortfall write-off).
+  const custodyGl = db.accounts.find(a => a.id === 'acc-1107')?.currentBalance || 0;
+  const openCustodies = (db.representativeCustodies || []).filter(c => c.status === 'open').length;
+  if (openCustodies === 0 && Math.abs(custodyGl) > 1) {
+    results.push({
+      check: 'ledger_custody_residual',
+      severity: 'warn',
+      facts: { custodyGl, openCustodies },
+      text: `حساب عهد المناديب (1107) فيه رصيد ${EGP(custodyGl)} ج.م ومفيش أي عهدة مفتوحة — المفروض يكون صفر. الرصيد ده معناه إن قيمة بضاعة اتصرفت مرتين (تكلفة بيع عهدة + إقرار عجز).`,
+      link: { kind: 'account', id: 'acc-1107' },
+    });
+  }
+  // YZ-38: production orders that have issued materials or received output but
+  // are NOT closed yet have no GL entry at all — the closure journal is what
+  // capitalises finished goods and relieves raw materials. Their net effect is
+  // real in the batch ledger and absent from the GL, so it is a named WIP
+  // reconciling item, not drift. Sign: issued materials leave the batches
+  // without a GL credit (+), received output enters them without a GL debit (−).
+  const closedOrderIds = new Set(
+    db.journalEntries
+      .filter(j => j.isPosted && j.sourceDocumentType === 'production_order_close')
+      .map(j => String(j.sourceDocumentId))
+  );
+  let wipUnposted = 0;
+  for (const o of db.productionOrders || []) {
+    if (closedOrderIds.has(o.id) || o.status === 'cancelled') continue;
+    const num = String(o.orderNumber);
+    for (const t of db.inventoryTransactions || []) {
+      if (String(t.documentNumber) !== num) continue;
+      const type = String(t.documentType);
+      if (type === 'صرف خامات لأمر إنتاج') wipUnposted += (t.totalCost || 0);
+      else if (type === 'أمر إنتاج تام') wipUnposted -= (t.totalCost || 0);
+    }
+  }
+  const inventoryDiff = Math.abs(glInventoryTotal - (physicalInventoryTotal + wipUnposted));
   if (inventoryDiff > 1) {
     results.push({
       check: 'ledger_inventory_value_mismatch',
       severity: 'warn',
-      facts: { glInventoryTotal, physicalInventoryTotal, diff: inventoryDiff },
-      text: `قيمة المخزون في دليل الحسابات (${EGP(glInventoryTotal)} ج.م) لا تطابق تقييم المخزون الفعلي من الأرصدة (${EGP(physicalInventoryTotal)} ج.م) — فرق ${EGP(inventoryDiff)} ج.م. راجع حركات مخزون بقيد يدوي أو تسويات لم تمر بنفس المسار.`,
+      facts: { glInventoryTotal, physicalInventoryTotal, wipUnposted, diff: inventoryDiff },
+      text: `قيمة المخزون في دليل الحسابات (${EGP(glInventoryTotal)} ج.م) لا تطابق تقييم المخزون الفعلي من الأرصدة (${EGP(physicalInventoryTotal)} ج.م) + إنتاج تحت التشغيل غير مُرحّل (${EGP(wipUnposted)} ج.م) — فرق ${EGP(inventoryDiff)} ج.م. راجع حركات مخزون بقيد يدوي أو تسويات لم تمر بنفس المسار.`,
       link: { kind: 'account', id: 'acc-1108' },
     });
   }

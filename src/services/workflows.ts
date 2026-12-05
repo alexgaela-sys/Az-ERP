@@ -75,6 +75,22 @@ function qualityDestinationRouting(destination: string): { warehouseId: string; 
   }
 }
 
+/** YZ-37: the inventory account a stock movement must touch follows the
+ * WAREHOUSE the goods actually sit in. Purchases (and purchase returns) used to
+ * always hit raw materials (1108) whatever the receiving warehouse was, so
+ * buying finished goods — or anything into damaged/scrap — debited 1108 while
+ * the batch landed in another warehouse's ledger and GL 1108/1109/1110 drifted
+ * away from the batch valuation by the value of those documents. */
+function inventoryAccountForWarehouse(warehouseType: string | undefined): { key: string; fallback: string } {
+  switch (warehouseType) {
+    case 'local_finished': return { key: 'inventory_finished_local', fallback: 'acc-1109' };
+    case 'export_finished': return { key: 'inventory_finished_export', fallback: 'acc-1110' };
+    case 'damaged': return { key: 'inventory_damaged', fallback: 'acc-1111' };
+    case 'scrap': return { key: 'inventory_scrap', fallback: 'acc-1112' };
+    default: return { key: 'purchase_raw_inventory', fallback: 'acc-1108' };
+  }
+}
+
 export class WorkflowService {
   /**
    * F-WH helper: effective withholding-income-tax receivable account id for a
@@ -198,7 +214,10 @@ export class WorkflowService {
     // Debit: Raw/Packaging Inventory
     // Debit: VAT Input
     // Credit: Trade Payables (Credit) or Cash/Bank
-    const rawInvAcc = AccountingEngine.getMappedAccountId('purchase_raw_inventory', 'acc-1108');
+    // YZ-37: the debit follows the receiving warehouse, not always raw materials.
+    const purchaseDestWh = db.warehouses.find(w => w.id === params.warehouseId);
+    const purchaseInvAccMap = inventoryAccountForWarehouse(purchaseDestWh?.type);
+    const rawInvAcc = AccountingEngine.getMappedAccountId(purchaseInvAccMap.key, purchaseInvAccMap.fallback);
     const vatInputAcc = AccountingEngine.getMappedAccountId('purchase_vat_input', 'acc-1113');
     
     let creditAcc = AccountingEngine.getMappedAccountId('supplier_payable', 'acc-2101');
@@ -305,7 +324,11 @@ export class WorkflowService {
       // QA-24: the supplier ledger is maintained in the BASE currency (EGP),
       // because GL 2101 is posted with totalAmountEGP. Mixing the foreign
       // document amount with the EGP ledger breaks the supplier/GL reconciliation.
-      if (params.paymentMethod === 'credit') {
+      // YZ-33: same rule as sales — a CHEQUE purchase is settled only when the
+      // cheque is registered (registerCheque moves 2101 to 2102 and reduces this
+      // balance). The invoice's GL line is the payable, so the supplier card
+      // must carry it too.
+      if (params.paymentMethod === 'credit' || params.paymentMethod === 'cheque') {
         const sup = draft.suppliers.find(s => s.id === params.supplierId);
         if (sup) sup.currentBalance = (sup.currentBalance || 0) + totalAmountEGP;
       }
@@ -860,8 +883,14 @@ export class WorkflowService {
     let createdInvoice: SalesInvoice | undefined;
 
     erpDb.mutate(draft => {
-      // Update customer balance if credit
-      if (params.paymentMethod === 'credit') {
+      // Update customer balance if credit.
+      // YZ-33: a CHEQUE sale is not yet collected — the customer still owes the
+      // full invoice until the cheque is registered, at which point
+      // registerCheque moves the debt from 1105/1106 to 1104 and reduces this
+      // very balance. The GL line for a cheque invoice was already the
+      // receivable (1105), so leaving the card untouched here made the customer
+      // subledger and the AR control account diverge by every cheque invoice.
+      if (params.paymentMethod === 'credit' || params.paymentMethod === 'cheque') {
         const cust = draft.customers.find(c => c.id === params.customerId);
         if (cust) cust.currentBalance = (cust.currentBalance || 0) + totalAmount;
       }
@@ -1423,12 +1452,13 @@ export class WorkflowService {
     // actually owed to them. Non-blocking (an intentional prepayment/advance
     // can be legitimate), matching the established credit-limit-warning
     // pattern elsewhere, but no longer silent.
-    // Compared in the supplier's OWN currency: currentBalance is tracked in
-    // that currency directly (sup.currentBalance -= params.amount below uses
-    // the raw amount, not amountEGP), same convention as customer balances.
+    // YZ-36: compared in EGP, because the supplier ledger itself is kept in EGP
+    // (QA-24: purchase invoices add totalAmountEGP so the card ties to GL 2101).
+    // Comparing a USD payment's document amount against an EGP balance compared
+    // two different currencies.
     let overpaymentWarning: string | undefined;
-    if (params.amount > (supplier.currentBalance || 0) + 0.01) {
-      overpaymentWarning = `تنبيه: المبلغ المدفوع (${params.amount.toLocaleString('ar-EG')} ${params.currency}) أكبر من رصيد مديونية المورد الحالي (${(supplier.currentBalance || 0).toLocaleString('ar-EG')} ${supplier.currency}) — سينتج رصيد دائن (دفعة مقدمة) للمورد. تم التنفيذ وفق سياسة النظام.`;
+    if (amountEGP > (supplier.currentBalance || 0) + 0.01) {
+      overpaymentWarning = `تنبيه: المبلغ المدفوع (${amountEGP.toLocaleString('ar-EG')} ج.م${params.currency === 'USD' ? ` — ${params.amount.toLocaleString('ar-EG')} دولار بسعر ${params.exchangeRate}` : ''}) أكبر من رصيد مديونية المورد الحالي (${(supplier.currentBalance || 0).toLocaleString('ar-EG')} ج.م) — سينتج رصيد دائن (دفعة مقدمة) للمورد. تم التنفيذ وفق سياسة النظام.`;
     }
 
     const journalLines = [
@@ -1477,9 +1507,13 @@ export class WorkflowService {
     let createdPayment: Payment | undefined;
 
     erpDb.mutate(draft => {
-      // Update supplier balance
+      // Update supplier balance.
+      // YZ-36: in EGP — the same unit purchase invoices add (totalAmountEGP).
+      // Subtracting the raw document amount left a USD supplier's balance short
+      // by the whole FX difference ($500 relieved 500 EGP instead of 25,000),
+      // and every later cancellation/return then carried that error forward.
       const sup = draft.suppliers.find(s => s.id === params.supplierId);
-      if (sup) sup.currentBalance = (sup.currentBalance || 0) - params.amount;
+      if (sup) sup.currentBalance = (sup.currentBalance || 0) - amountEGP;
 
       // Update bank balance if bank
       if (params.paymentMethod === 'bank' && params.bankAccountId) {
@@ -1874,6 +1908,9 @@ export class WorkflowService {
     quantity: number;
     warehouseId: string;
     date: string;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
   }): { success: boolean; error?: string } {
     const db = erpDb.getSnapshot();
     const custody = db.representativeCustodies.find(c => c.id === params.custodyId && c.status === 'open');
@@ -1925,13 +1962,35 @@ export class WorkflowService {
     });
     if (!moveRes.success) return { success: false, error: moveRes.error };
 
-    // The inventory movement above re-enters the goods into the warehouse batch
-    // ledger at their real cost. The custody's GL value lives in 1107 (Dr 1107 on
-    // load, Cr 1107 on sale COGS); it is cleared to zero by the later settlement
-    // when the custody closes, so a return does NOT post a GL journal — posting
-    // Dr 1109 | Cr 1107 here would desynchronise the GL from the batch ledger
-    // (the batch gains the stock value but GL 1107 is credited separately).
+    // YZ-39: the movement above puts the returned units back into the warehouse
+    // batch ledger AT THEIR REAL COST. Leaving that value unposted meant the
+    // batch ledger gained stock with no GL entry, so inventory accounts fell
+    // behind the physical valuation by every custody return (2,409.30 in the
+    // full-run test). The return is a value transfer out of the custody account:
+    //   Dr destination inventory account | Cr 1107
+    // The settlement's shortfall calculation already includes this custody's
+    // rep_custody_return credits, so the residual it writes off shrinks by the
+    // same amount and 1107 still ends at zero when the custody closes.
     // Treasury: none (no cash moves).
+    const returnWh = db.warehouses.find(w => w.id === params.warehouseId);
+    const returnAccMap = inventoryAccountForWarehouse(returnWh?.type);
+    const returnInvAcc = AccountingEngine.getMappedAccountId(returnAccMap.key, returnAccMap.fallback);
+    const custodyAcc = AccountingEngine.getMappedAccountId('rep_custody', 'acc-1107');
+    const returnValue = Math.round(params.quantity * returnUnitCost * 100) / 100;
+    if (returnValue > 0) {
+      const returnJv = AccountingEngine.postJournal({
+        date: params.date,
+        reference: `CUST-RET-${custody.custodyNumber}`,
+        description: `إرجاع بضاعة من عهدة ${custody.custodyNumber} إلى ${params.warehouseId}`,
+        sourceDocumentType: 'rep_custody_return',
+        sourceDocumentId: custody.id,
+        lines: [
+          jl(returnInvAcc, returnValue, 0, returnValue, 1, 'EGP', `إرجاع بضاعة عهدة ${custody.custodyNumber} إلى المخزن`),
+          jl(custodyAcc, 0, returnValue, returnValue, 1, 'EGP', `تخفيض قيمة عهدة ${custody.custodyNumber} بالبضاعة المرتجعة`),
+        ],
+      }, params.userId, params.userName, params.isTest);
+      if (!returnJv.success) return { success: false, error: returnJv.error };
+    }
 
     erpDb.mutate(draft => {
       draft.custodyMovements.push({
@@ -2693,7 +2752,10 @@ export class WorkflowService {
 
     // Journal: Dr Supplier Payable (subtotal + VAT) | Cr Inventory (actual issued cost) + Cr VAT Input
     const supAcc = AccountingEngine.getMappedAccountId('supplier_payable', 'acc-2101');
-    const rawAcc = AccountingEngine.getMappedAccountId('purchase_raw_inventory', 'acc-1108');
+    // YZ-37: credit the account of the warehouse the goods leave, same rule as purchases.
+    const returnWh = db.warehouses.find(w => w.id === params.warehouseId);
+    const returnInvAccMap = inventoryAccountForWarehouse(returnWh?.type);
+    const rawAcc = AccountingEngine.getMappedAccountId(returnInvAccMap.key, returnInvAccMap.fallback);
     const vatInAcc = AccountingEngine.getMappedAccountId('purchase_vat_input', 'acc-1113');
 
     // ITEM 4 — journal, with the FIFO/price difference routed to the EXISTING
@@ -4429,6 +4491,12 @@ export class WorkflowService {
         channel: customer.customerType === 'export' ? 'export' : (customer.customerType === 'wholesale' ? 'wholesale' : 'retail'),
         warehouseId: params.invoiceWarehouseId,
         repId: custody.repId,
+        // YZ-34: the custody link MUST be stored on the invoice. Custody
+        // settlement derives the shortfall of account 1107 from "this custody's
+        // own legs", and it finds the sale-COGS credits through this id. Without
+        // it the settlement wrote off the FULL loaded value on top of the COGS
+        // already relieved, driving 1107 negative by exactly the sold value.
+        custodyId: custody.id,
         paymentMethod: params.paymentMethod,
         currency: 'EGP',
         exchangeRate: 1,
@@ -4464,7 +4532,8 @@ export class WorkflowService {
 
       custMovements.forEach(m => draft.custodyMovements.push(m));
 
-      if (params.paymentMethod === 'credit') {
+      // YZ-33: cheque sales from a custody follow the same rule as any sale.
+      if (params.paymentMethod === 'credit' || params.paymentMethod === 'cheque') {
         const cust = draft.customers.find(c => c.id === params.customerId);
         if (cust) cust.currentBalance = (cust.currentBalance || 0) + totalAmount;
       }
@@ -4617,12 +4686,24 @@ export class WorkflowService {
     if (params.acknowledgeRemainingGoods && unsoldGoods.length > 0) {
       const custodyAccId = AccountingEngine.getMappedAccountId('rep_custody', 'acc-1107');
       const custodyInvoiceIds = new Set(db.salesInvoices.filter(i => i.custodyId === custody.id).map(i => i.id));
+      // YZ-34: custody invoices written before the custodyId was stored on the
+      // invoice are recovered through the custody's own 'sold' movements, which
+      // carry the invoice number. Without this the sale-COGS credit on 1107 was
+      // invisible to the shortfall and the full loaded value was written off a
+      // second time.
+      const custodyInvoiceNumbers = new Set(
+        db.custodyMovements
+          .filter(m => m.custodyId === custody.id && m.movementType === 'sold' && m.referenceDoc)
+          .map(m => String(m.referenceDoc))
+      );
       let goodsDr = 0;
       let goodsCr = 0;
       for (const j of db.journalEntries) {
         const ownDoc = (j.sourceDocumentType === 'rep_custody_load' || j.sourceDocumentType === 'rep_custody_return')
           && j.sourceDocumentId === custody.id;
-        if (!ownDoc && !(j.sourceDocumentId && custodyInvoiceIds.has(j.sourceDocumentId))) continue;
+        const legacyCogs = j.sourceDocumentType === 'rep_custody_sale_cogs'
+          && !!j.reference && custodyInvoiceNumbers.has(String(j.reference));
+        if (!ownDoc && !legacyCogs && !(j.sourceDocumentId && custodyInvoiceIds.has(j.sourceDocumentId))) continue;
         for (const l of j.lines) {
           if (l.accountId !== custodyAccId) continue;
           goodsDr += Number(l.debit) || 0;
