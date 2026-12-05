@@ -5,6 +5,7 @@
 import { erpDb, generateErpId } from './db';
 import { AccountingEngine } from './accounting';
 import { AuthorizationService } from './authorization';
+import { WorkflowService } from './workflows';
 import { InventoryTransaction } from '../types/erp';
 
 export type CancellableDoc = 'sales_invoice' | 'purchase_invoice' | 'sales_return' | 'purchase_return';
@@ -90,6 +91,16 @@ export class DocumentAdminService {
       }
     }
 
+    // YZ-46 (بند 11): cancelling a document that sits in a CLOSED accounting period
+    // used to go through: the reversal landed in today's period, the closed month
+    // kept showing the document as live, and the two stopped agreeing. A closed
+    // period is only touched after it is reopened on purpose.
+    const docDate = String((doc as any).date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const periodCheck = AccountingEngine.isPeriodOpen(docDate);
+    if (!periodCheck.isOpen) {
+      return this.fail(`لا يمكن إلغاء ${number}: المستند بتاريخ ${docDate} — ${periodCheck.errorAr}`);
+    }
+
     const journals = this.journalsOf([doc.id]).filter(j => !j.isReversed);
     const txs = this.txsOf([number]);
     const invErr = this.checkInventory(txs);
@@ -123,7 +134,7 @@ export class DocumentAdminService {
     // ---- 1) GL: reverse every journal of the document ----
     let reversed = 0;
     for (const j of journals) {
-      const res = AccountingEngine.reverseJournal(j.id, `إلغاء ${number}: ${reason}`, guard.userId, guard.userName);
+      const res = AccountingEngine.reverseJournal(j.id, `إلغاء ${number}: ${reason}`, guard.userId, guard.userName, { allowDocumentOwned: true });
       if (!res.success) {
         return { success: false, reversedJournals: reversed, error: `فشل عكس القيد ${j.entryNumber}: ${res.error}` };
       }
@@ -165,11 +176,14 @@ export class DocumentAdminService {
       }
 
       // party balances (the same single movement the document made)
-      if (kind === 'sales_invoice' && doc!.paymentMethod === 'credit') {
+      // YZ-33: a cheque-method invoice carries the party balance exactly like a
+      // credit one (the GL line is the receivable/payable until the cheque is
+      // registered), so its cancellation must release it the same way.
+      if (kind === 'sales_invoice' && (doc!.paymentMethod === 'credit' || doc!.paymentMethod === 'cheque')) {
         const c = draft.customers.find(x => x.id === doc!.customerId);
         if (c) c.currentBalance = r2((c.currentBalance || 0) - doc!.totalAmount);
       }
-      if (kind === 'purchase_invoice' && doc!.paymentMethod === 'credit') {
+      if (kind === 'purchase_invoice' && (doc!.paymentMethod === 'credit' || doc!.paymentMethod === 'cheque')) {
         const s = draft.suppliers.find(x => x.id === doc!.supplierId);
         if (s) s.currentBalance = r2((s.currentBalance || 0) - doc!.totalAmountEGP);
       }
@@ -180,6 +194,22 @@ export class DocumentAdminService {
       if (kind === 'purchase_return') {
         const s = draft.suppliers.find(x => x.id === doc!.supplierId);
         if (s) s.currentBalance = r2((s.currentBalance || 0) + doc!.totalAmount + (doc!.totalVat || 0));
+      }
+
+      // YZ-47 (بند 13): the receipts allocated to this invoice were left pointing at
+      // a cancelled document — the customer's money showed as "paid against invoice
+      // X" while X no longer existed, and the credit it left behind was invisible.
+      // The allocation is released here so the receipt stands as unallocated credit
+      // on the customer's account (the balance movement above already produced it).
+      let releasedAllocations = 0;
+      if (kind === 'sales_invoice' || kind === 'purchase_invoice') {
+        const invType = kind === 'sales_invoice' ? 'sales' : 'purchase';
+        const keep: typeof draft.paymentAllocations = [];
+        for (const a of draft.paymentAllocations) {
+          if (a.invoiceId === docId && a.invoiceType === invType) { releasedAllocations += Number(a.allocatedAmount) || 0; continue; }
+          keep.push(a);
+        }
+        draft.paymentAllocations = keep;
       }
 
       // cash documents: drop the linked treasury receipt, rep-custody sale lines
@@ -205,10 +235,175 @@ export class DocumentAdminService {
         id: generateErpId('aud'), timestamp: new Date().toISOString(),
         userId: guard.userId, userName: guard.userName || 'Super Admin',
         module: 'إدارة المستندات', action: 'cancel', recordId: docId,
-        description: `إلغاء ${number} (${kind}) — السبب: ${reason}`,
+        description: `إلغاء ${number} (${kind}) — السبب: ${reason}`
+          + (releasedAllocations > 0 ? ` — تم تحرير تخصيصات بقيمة ${releasedAllocations.toLocaleString('ar-EG')} ج.م لتصبح رصيدًا دائنًا غير مخصص` : ''),
       });
     });
     return { success: true, reversedJournals: reversed };
+  }
+
+  /**
+   * YZ-49 (بند 10): a real "edit" for a posted invoice, for the Super Admin.
+   *
+   * The accounting trail is never overwritten: the original document is fully
+   * reversed (journals + stock + party balance, exactly as `cancel` does) and a
+   * replacement document is posted with the corrected values. The original keeps
+   * its number and points at its replacement (`revisedIntoInvoiceId`), the
+   * replacement points back (`replacesInvoiceId`), and both legs are in the audit
+   * log — so "who changed what" stays answerable, which cancel + re-enter could
+   * not answer.
+   *
+   * Refused when the document already has effects that hang off it (returns,
+   * export shipment, receipts allocated to it, rep-custody stock): those have to
+   * be dealt with first, otherwise the correction would silently leave them
+   * pointing at a document that no longer exists.
+   */
+  private static editGuard(kind: CancellableDoc, doc: any, opts: AdminOptions) {
+    const guard = AuthorizationService.requireSuperAdmin(opts);
+    if (!guard.allowed) return { error: guard.error || 'غير مصرح', guard };
+    if (!doc) return { error: 'المستند غير موجود', guard };
+    if (doc.status === 'cancelled') return { error: 'المستند ملغي — لا يمكن تعديله', guard };
+    const db = erpDb.getSnapshot();
+    if (kind === 'sales_invoice') {
+      if (db.salesReturns.some((r: any) => r.invoiceId === doc.id && r.status !== 'cancelled')) {
+        return { error: 'على الفاتورة مرتجعات مبيعات — ألغِ المرتجعات أولاً ثم عدّل', guard };
+      }
+      if (db.exportShipments?.some((s: any) => s.salesInvoiceId === doc.id)) {
+        return { error: 'الفاتورة مرتبطة بشحنة تصدير — فك الارتباط أولاً', guard };
+      }
+      if (doc.stockSource === 'rep_custody') {
+        return { error: 'فاتورة مبيعات من عهدة مندوب — سوِّ العهدة أولاً ثم عدّل', guard };
+      }
+      if (db.paymentAllocations.some((a: any) => a.invoiceId === doc.id && a.invoiceType === 'sales')) {
+        return { error: 'على الفاتورة سندات تحصيل مخصصة — حرِّر التحصيل أولاً ثم عدّل (أو ألغِ الفاتورة)' , guard };
+      }
+    }
+    if (kind === 'purchase_invoice') {
+      if (db.purchaseReturns.some((r: any) => r.purchaseInvoiceId === doc.id && r.status !== 'cancelled')) {
+        return { error: 'على الفاتورة مرتجعات مشتريات — ألغِ المرتجعات أولاً ثم عدّل', guard };
+      }
+      if (db.paymentAllocations.some((a: any) => a.invoiceId === doc.id && a.invoiceType === 'purchase')) {
+        return { error: 'على الفاتورة سدادات مخصصة — حرِّر السداد أولاً ثم عدّل', guard };
+      }
+    }
+    const docDate = String(doc.date || '').slice(0, 10);
+    const periodCheck = AccountingEngine.isPeriodOpen(docDate);
+    if (!periodCheck.isOpen) {
+      return { error: `لا يمكن تعديل المستند: تاريخه ${docDate} — ${periodCheck.errorAr}`, guard };
+    }
+    return { error: undefined as string | undefined, guard };
+  }
+
+  private static markRevision(oldId: string, newId: string, guard: { userId?: string; userName?: string }, reason: string, kindLabel: string) {
+    erpDb.mutate((draft: any) => {
+      const oldDoc = kindLabel === 'sales'
+        ? draft.salesInvoices.find((d: any) => d.id === oldId)
+        : draft.purchaseInvoices.find((d: any) => d.id === oldId);
+      const newDoc = kindLabel === 'sales'
+        ? draft.salesInvoices.find((d: any) => d.id === newId)
+        : draft.purchaseInvoices.find((d: any) => d.id === newId);
+      if (oldDoc) oldDoc.revisedIntoInvoiceId = newId;
+      if (newDoc) newDoc.replacesInvoiceId = oldId;
+      draft.auditLogs.push({
+        id: generateErpId('aud'), timestamp: new Date().toISOString(),
+        userId: guard.userId, userName: guard.userName || 'Super Admin',
+        module: 'إدارة المستندات', action: 'edit', recordId: newId,
+        description: `تعديل ${oldDoc?.invoiceNumber || oldId} — استُبدلت بـ ${newDoc?.invoiceNumber || newId}. السبب: ${reason}`,
+      });
+    });
+  }
+
+  public static editSalesInvoice(
+    invoiceId: string,
+    data: Omit<Parameters<typeof WorkflowService.createSalesInvoice>[0], 'userId' | 'userName' | 'isTest'>,
+    opts: AdminOptions,
+  ): AdminResult & { newInvoiceId?: string; newInvoiceNumber?: string } {
+    const db = erpDb.getSnapshot();
+    const inv: any = db.salesInvoices.find(d => d.id === invoiceId);
+    const check = this.editGuard('sales_invoice', inv, opts);
+    if (check.error) return this.fail(check.error);
+    const guard = check.guard;
+    const reason = (opts.reason || '').trim() || 'تعديل فاتورة من الإدارة';
+
+    // Snapshot of the original, so a failed replacement can be rolled back.
+    const origLines = db.salesInvoiceLines.filter((l: any) => l.invoiceId === invoiceId);
+    const original = {
+      customerId: inv.customerId, channel: inv.channel, warehouseId: inv.warehouseId,
+      repId: inv.repId, stockSource: inv.stockSource, custodyId: inv.custodyId,
+      paymentMethod: inv.paymentMethod, currency: inv.currency, exchangeRate: inv.exchangeRate,
+      date: inv.date, notes: inv.notes, taxTreatment: inv.taxTreatment,
+      applyWithholding: inv.withholdingEnabled,
+      lines: origLines.map((l: any) => ({
+        itemId: l.itemId, quantity: l.quantity, freeQuantity: l.freeQuantity || 0,
+        unitPrice: l.unitPrice, vatRate: l.vatRate,
+      })),
+    } as Parameters<typeof WorkflowService.createSalesInvoice>[0];
+
+    const cancelled = this.cancel('sales_invoice', invoiceId, { ...opts, userId: guard.userId, userName: guard.userName, reason: `تعديل فاتورة — ${reason}` });
+    if (!cancelled.success) return cancelled;
+
+    const created = WorkflowService.createSalesInvoice({
+      ...(data as any), userId: guard.userId, userName: guard.userName, isTest: inv.isTest,
+    });
+    if (!created.success || !created.invoice) {
+      // Roll back: re-post the original values so the user is never left without
+      // the invoice they started with.
+      const restored = WorkflowService.createSalesInvoice({
+        ...original, userId: guard.userId, userName: guard.userName, isTest: inv.isTest,
+      });
+      return this.fail(
+        `فشل تعديل الفاتورة: ${created.error || 'خطأ غير معروف'}. `
+        + (restored.success
+          ? `تمت إعادة الفاتورة الأصلية بنفس بياناتها برقم جديد ${restored.invoice?.invoiceNumber} (الرقم القديم ${inv.invoiceNumber} اتلغى).`
+          : 'وتعذّرت إعادة الأصل تلقائيًا — أعد إدخال الفاتورة يدويًا.'),
+      );
+    }
+    this.markRevision(invoiceId, created.invoice.id, guard, reason, 'sales');
+    return { success: true, newInvoiceId: created.invoice.id, newInvoiceNumber: created.invoice.invoiceNumber };
+  }
+
+  public static editPurchaseInvoice(
+    invoiceId: string,
+    data: Omit<Parameters<typeof WorkflowService.createPurchaseInvoice>[0], 'userId' | 'userName' | 'isTest'>,
+    opts: AdminOptions,
+  ): AdminResult & { newInvoiceId?: string; newInvoiceNumber?: string } {
+    const db = erpDb.getSnapshot();
+    const inv: any = db.purchaseInvoices.find(d => d.id === invoiceId);
+    const check = this.editGuard('purchase_invoice', inv, opts);
+    if (check.error) return this.fail(check.error);
+    const guard = check.guard;
+    const reason = (opts.reason || '').trim() || 'تعديل فاتورة مشتريات من الإدارة';
+
+    const origLines = db.purchaseInvoiceLines.filter((l: any) => l.purchaseInvoiceId === invoiceId);
+    const original = {
+      supplierId: inv.supplierId, warehouseId: inv.warehouseId, paymentMethod: inv.paymentMethod,
+      currency: inv.currency, exchangeRate: inv.exchangeRate, reference: inv.reference,
+      date: inv.date, notes: inv.notes,
+      lines: origLines.map((l: any) => ({
+        itemId: l.itemId, quantity: l.quantity, unitId: l.unitId, unitPrice: l.unitPrice,
+        batchNumber: l.batchNumber, productionDate: l.productionDate, expiryDate: l.expiryDate, vatRate: l.vatRate,
+      })),
+    } as Parameters<typeof WorkflowService.createPurchaseInvoice>[0];
+
+    const cancelled = this.cancel('purchase_invoice', invoiceId, { ...opts, userId: guard.userId, userName: guard.userName, reason: `تعديل فاتورة — ${reason}` });
+    if (!cancelled.success) return cancelled;
+
+    const created = WorkflowService.createPurchaseInvoice({
+      ...(data as any), userId: guard.userId, userName: guard.userName, isTest: inv.isTest,
+    });
+    if (!created.success || !created.invoice) {
+      const restored = WorkflowService.createPurchaseInvoice({
+        ...original, userId: guard.userId, userName: guard.userName, isTest: inv.isTest,
+      });
+      return this.fail(
+        `فشل تعديل الفاتورة: ${created.error || 'خطأ غير معروف'}. `
+        + (restored.success
+          ? `تمت إعادة الفاتورة الأصلية بنفس بياناتها برقم جديد ${restored.invoice?.invoiceNumber} (الرقم القديم ${inv.invoiceNumber} اتلغى).`
+          : 'وتعذّرت إعادة الأصل تلقائيًا — أعد إدخال الفاتورة يدويًا.'),
+      );
+    }
+    this.markRevision(invoiceId, created.invoice.id, guard, reason, 'purchase');
+    return { success: true, newInvoiceId: created.invoice.id, newInvoiceNumber: created.invoice.invoiceNumber };
   }
 
   public static cancelSalesInvoice(id: string, o: AdminOptions) { return this.cancel('sales_invoice', id, o); }

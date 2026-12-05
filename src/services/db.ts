@@ -441,6 +441,33 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
   export_costs_payable: 'acc-2104',
 };
 
+/**
+ * YZ-40: a brand-new install must be able to post TODAY. The hardcoded
+ * September/October 2026 seed went stale the moment the calendar moved past
+ * it — a fresh company in December had no open period covering its own dates.
+ * These are generated from the current date: the current month open, the two
+ * previous months open (late-entry window), and nothing else.
+ */
+export function buildInitialPeriods(now: Date = new Date()): AccountingPeriod[] {
+  const months: AccountingPeriod[] = [];
+  for (let back = 2; back >= 0; back--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
+    const year = d.getFullYear();
+    const month = d.getMonth() + 1;
+    const code = `${year}-${String(month).padStart(2, '0')}`;
+    const lastDay = new Date(year, month, 0).getDate();
+    months.push({
+      id: `per-${code}`,
+      code,
+      nameAr: `فترة ${d.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' })}`,
+      startDate: `${code}-01`,
+      endDate: `${code}-${String(lastDay).padStart(2, '0')}`,
+      isClosed: false,
+    });
+  }
+  return months;
+}
+
 export const INITIAL_PERIODS: AccountingPeriod[] = [
   {
     id: 'per-2026-09',
@@ -1345,7 +1372,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
     journalEntries: [],
-    accountingPeriods: INITIAL_PERIODS.map(p => ({ ...p })),
+    accountingPeriods: buildInitialPeriods(),
     standardCostRates: INITIAL_STANDARD_COST_RATES.map(r => ({ ...r })),
     forecasts: [],
     accountMappings: { ...INITIAL_ACCOUNT_MAPPINGS },

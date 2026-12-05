@@ -15,6 +15,7 @@ import { AuthService } from '../../services/auth';
 import { WorkflowService } from '../../services/workflows';
 import { buildIncomeStatement, incomeStatementTitle } from '../../services/incomeStatement';
 import { IncomeStatementSheet, exportIncomeStatementExcel } from './IncomeStatementSheet';
+import { SalesAnalysisReport } from './SalesAnalysisReport';
 import { PermissionService } from '../../services/permissions';
 
 export type ReportType = 
@@ -482,6 +483,15 @@ export const ReportsView: React.FC<{
         </button>
         <button
           data-price
+          onClick={() => setSelectedReport('sales_analysis')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+            selectedReport === 'sales_analysis' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          تحليل المبيعات الشهرية والعملاء
+        </button>
+        <button
+          data-price
           onClick={() => setSelectedReport('vat_report')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
             selectedReport === 'vat_report' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
@@ -738,6 +748,10 @@ export const ReportsView: React.FC<{
       )}
 
       {/* 4. Receivables Aging */}
+      {selectedReport === 'sales_analysis' && (
+        <SalesAnalysisReport fromDate={fromDate} toDate={toDate} />
+      )}
+
       {selectedReport === 'receivables_aging' && (
         <div className="print-area bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="p-4 bg-slate-50 border-b border-slate-200">

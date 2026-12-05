@@ -25,10 +25,15 @@
 //         that exclusion they showed up as false "reversed" balances.
 
 import {
-  ERPDatabaseSchema, Account, Customer, Item,
+  Account, Customer, Item,
 } from '../types/erp';
+// ERPDatabaseSchema is declared in db.ts, not in types/erp (the old import from
+// types/erp resolved to `any`, which silently hid every field typo in this file).
+import type { ERPDatabaseSchema } from './db';
 import { InventoryEngine } from './inventory';
 import { scanUsdDocumentsForFxDeviation } from './fxRateCheck';
+import { SettingsService } from './settings';
+import { computeMonthlySales, computeCustomerActivity } from './salesAnalysis';
 
 export type AnalystSeverity = 'high' | 'warn' | 'info' | 'limit';
 
@@ -54,62 +59,120 @@ const EGP = (n: number) => Math.round(n).toLocaleString('ar-EG');
 // 1) trend_month — monthly sales/margin trend
 // ---------------------------------------------------------------------------
 export function checkTrendMonth(db: ERPDatabaseSchema): AnalystCheckResult[] {
-  const byMonth = new Map<string, { revenueEGP: number; cogsEGP: number; invoiceCount: number }>();
-  for (const inv of db.salesInvoices) {
-    if (inv.status !== 'posted' || inv.isTest) continue;
-    const month = inv.date.slice(0, 7);
-    const row = byMonth.get(month) || { revenueEGP: 0, cogsEGP: 0, invoiceCount: 0 };
-    row.revenueEGP += inv.totalAmountEGP || 0;
-    row.cogsEGP += inv.cogsTotal || 0;
-    row.invoiceCount += 1;
-    byMonth.set(month, row);
-  }
+  // Same thresholds the report screen uses (settings, default 15% / 5 points).
+  const thresholds = SettingsService.readSalesThresholds(db);
+  const report = computeMonthlySales(db, {
+    revenueDropThresholdPercent: thresholds.revenueDropPercent,
+    marginDropThresholdPoints: thresholds.marginDropPoints,
+  });
 
-  const months = Array.from(byMonth.keys()).sort();
-  if (months.length < 3) {
+  if (report.monthsWithData < 3) {
     return [{
       check: 'trend_month',
       severity: 'limit',
-      facts: { monthsAvailable: months.length },
+      facts: { monthsAvailable: report.monthsWithData },
       text: 'البيانات مش كفاية لرصد اتجاه شهري — محتاجين فواتير مرحلة في ٣ شهور مختلفة على الأقل.',
     }];
   }
 
-  const series = months.map(m => {
-    const r = byMonth.get(m)!;
-    const marginPercent = r.revenueEGP > 0 ? ((r.revenueEGP - r.cogsEGP) / r.revenueEGP) * 100 : 0;
-    return { month: m, ...r, marginPercent };
-  });
-
-  const last = series[series.length - 1];
-  const prev = series[series.length - 2];
+  // YZ-29: the series is net of VAT and net of posted returns (see
+  // salesAnalysis.ts for the definitions), and a month with no invoices stays in
+  // the series as a zero instead of silently disappearing.
+  const rows = report.rows;
+  const last = rows[rows.length - 1];
+  const prev = rows[rows.length - 2];
+  const changeText = last.changePercent === null
+    ? ''
+    : `، ${last.changePercent >= 0 ? 'زيادة' : 'نزول'} ${Math.abs(last.changePercent).toFixed(1)}٪ عن ${prev.month}`;
   const results: AnalystCheckResult[] = [{
     check: 'trend_month',
     severity: 'info',
-    facts: { series },
-    text: `الاتجاه الشهري للمبيعات: آخر شهر (${last.month}) إجمالي المبيعات ${EGP(last.revenueEGP)} جنيه بهامش ${last.marginPercent.toFixed(1)}٪.`,
+    facts: {
+      series: rows.map(r => ({
+        month: r.month,
+        revenueEGP: Math.round(r.revenueNet),
+        cogsEGP: Math.round(r.cogsNet),
+        returnsEGP: Math.round(r.returnsNet),
+        invoiceCount: r.invoiceCount,
+        marginPercent: r.marginPercent,
+        changePercent: r.changePercent,
+        changeVsAvg3Percent: r.changeVsAvg3Percent,
+        noActivity: r.noActivity,
+      })),
+      revenueDropThresholdPercent: report.revenueDropThresholdPercent,
+      marginDropThresholdPoints: report.marginDropThresholdPoints,
+    },
+    text: `الاتجاه الشهري للمبيعات (صافي بعد الضريبة والمرتجعات): آخر شهر (${last.month}) إجمالي المبيعات ${EGP(last.revenueNet)} جنيه بهامش ${last.marginPercent.toFixed(1)}٪${changeText}.`,
   }];
 
-  if (prev.revenueEGP > 0) {
-    const revenueChangePercent = ((last.revenueEGP - prev.revenueEGP) / prev.revenueEGP) * 100;
-    if (revenueChangePercent <= -15) {
-      results.push({
-        check: 'trend_month',
-        severity: 'warn',
-        facts: { month: last.month, previousMonth: prev.month, revenueChangePercent },
-        text: `مبيعات ${last.month} نزلت ${Math.abs(revenueChangePercent).toFixed(0)}٪ عن ${prev.month} (من ${EGP(prev.revenueEGP)} لـ${EGP(last.revenueEGP)} جنيه).`,
-      });
-    }
-  }
-  const marginDropPoints = prev.marginPercent - last.marginPercent;
-  if (marginDropPoints >= 5) {
+  // YZ-29: every month in the window is judged, not only the last one — a big
+  // drop three months ago used to be invisible because only last-vs-previous
+  // was ever compared.
+  for (const row of rows) {
+    if (!row.flagged) continue;
     results.push({
       check: 'trend_month',
       severity: 'warn',
-      facts: { month: last.month, previousMonth: prev.month, marginDropPoints, lastMarginPercent: last.marginPercent, previousMarginPercent: prev.marginPercent },
-      text: `هامش ${last.month} نزل ${marginDropPoints.toFixed(1)} نقطة عن ${prev.month} (من ${prev.marginPercent.toFixed(1)}٪ لـ${last.marginPercent.toFixed(1)}٪).`,
+      facts: {
+        month: row.month,
+        revenueNet: row.revenueNet,
+        changePercent: row.changePercent,
+        marginPercent: row.marginPercent,
+        reasons: row.flagReasons,
+      },
+      text: `شهر ${row.month}: ${row.flagReasons.join(' — ')}.`,
     });
   }
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// 1b) customer_lapsed / customer_new_month — buying activity per customer
+//     (YZ-31). The debt checks below only look at balances; these look at
+//     whether the customer is still buying at all.
+// ---------------------------------------------------------------------------
+export function checkCustomerActivity(db: ERPDatabaseSchema): AnalystCheckResult[] {
+  const report = computeCustomerActivity(db);
+  const results: AnalystCheckResult[] = [];
+
+  const lapsed = report.lapsedThisMonth;
+  if (lapsed.length > 0) {
+    const totalLost = lapsed.reduce((s, r) => s + r.lostSalesEstimate, 0);
+    const top = lapsed.slice(0, 5).map(r => r.name);
+    results.push({
+      check: 'customer_lapsed',
+      severity: 'info',
+      facts: {
+        refMonth: report.refMonth,
+        count: lapsed.length,
+        totalLostEstimate: totalLost,
+        customers: lapsed.slice(0, 20).map(r => ({
+          customerId: r.customerId,
+          name: r.name,
+          lastPurchase: r.lastPurchase,
+          monthsSinceLast: r.monthsSinceLast,
+          avgMonthlySales: r.avgMonthlySales,
+          lostSalesEstimate: r.lostSalesEstimate,
+        })),
+      },
+      text: `${lapsed.length} عميل كان بيشتري ومشتراش في ${report.refMonth}: ${top.join('، ')}${lapsed.length > top.length ? ' وغيرهم' : ''} — قيمة المبيعات المفقودة المقدّرة ${EGP(totalLost)} جنيه.`,
+      link: { kind: 'customer', id: lapsed[0].customerId },
+    });
+  }
+
+  if (report.newThisMonth.length > 0) {
+    results.push({
+      check: 'customer_new_month',
+      severity: 'info',
+      facts: {
+        refMonth: report.refMonth,
+        count: report.newThisMonth.length,
+        customers: report.newThisMonth.slice(0, 20).map(r => ({ customerId: r.customerId, name: r.name, firstPurchase: r.firstPurchase })),
+      },
+      text: `${report.newThisMonth.length} عميل جديد اشترى أول مرة في ${report.refMonth} (${report.newThisMonth.slice(0, 5).map(r => r.name).join('، ')}${report.newThisMonth.length > 5 ? ' وغيرهم' : ''}).`,
+    });
+  }
+
   return results;
 }
 
@@ -619,13 +682,22 @@ export function checkLedgerReconciliation(db: ERPDatabaseSchema): AnalystCheckRe
     const r = c.currency === 'USD' ? rate : 1;
     return s + (c.currentBalance || 0) * r;
   }, 0);
-  const receivablesDiff = Math.abs(glReceivablesTotal - subledgerReceivablesTotal);
+  // YZ-35: a credit SCRAP sale has no registered buyer by design (the document
+  // carries only buyerName), so its receivable legitimately sits in 1105 with no
+  // customer card behind it. It is a documented reconciling item, not a drift:
+  // counting it on the subledger side keeps the comparison like-for-like, and
+  // the amount is reported so nobody has to guess where the difference went.
+  const unregisteredScrapReceivable = (db.scrapSales || [])
+    .filter(x => x.status === 'posted' && x.paymentMethod === 'credit')
+    .reduce((sum, x) => sum + (x.totalValue || 0), 0);
+  const subledgerWithScrap = subledgerReceivablesTotal + unregisteredScrapReceivable;
+  const receivablesDiff = Math.abs(glReceivablesTotal - subledgerWithScrap);
   if (receivablesDiff > 1) {
     results.push({
       check: 'ledger_customer_receivables_mismatch',
       severity: 'warn',
-      facts: { glReceivablesTotal, subledgerReceivablesTotal, diff: receivablesDiff },
-      text: `أرصدة العملاء في دليل الحسابات (1105+1106 = ${EGP(glReceivablesTotal)} ج.م) لا تطابق إجمالي أرصدة كروت العملاء (${EGP(subledgerReceivablesTotal)} ج.م) — فرق ${EGP(receivablesDiff)} ج.م. راجع فواتير بعملاء محذوفين أو قيود يدوية على حساب العملاء.`,
+      facts: { glReceivablesTotal, subledgerReceivablesTotal, unregisteredScrapReceivable, diff: receivablesDiff },
+      text: `أرصدة العملاء في دليل الحسابات (1105+1106 = ${EGP(glReceivablesTotal)} ج.م) لا تطابق إجمالي أرصدة كروت العملاء (${EGP(subledgerReceivablesTotal)} ج.م) + ذمم بيع سكراب آجل لمشترٍ غير مسجل (${EGP(unregisteredScrapReceivable)} ج.م) — فرق ${EGP(receivablesDiff)} ج.م. راجع فواتير بعملاء محذوفين أو قيود يدوية على حساب العملاء.`,
       link: { kind: 'account', id: 'acc-1105' },
     });
   }
@@ -638,13 +710,50 @@ export function checkLedgerReconciliation(db: ERPDatabaseSchema): AnalystCheckRe
     .filter(a => INVENTORY_ACCOUNT_IDS.includes(a.id))
     .reduce((s, a) => s + (a.currentBalance || 0), 0);
   const physicalInventoryTotal = db.batches.reduce((s, b) => s + (b.quantity || 0) * (b.unitCost || 0), 0);
-  const inventoryDiff = Math.abs(glInventoryTotal - physicalInventoryTotal);
+  // YZ-34: account 1107 (rep custody) carries goods that are NOT in batches, so
+  // it is excluded from the valuation comparison above — but it must be zero
+  // whenever no custody is open. A negative balance there means custody goods
+  // were relieved twice (sale COGS + shortfall write-off).
+  const custodyGl = db.accounts.find(a => a.id === 'acc-1107')?.currentBalance || 0;
+  const openCustodies = (db.representativeCustodies || []).filter(c => c.status === 'open').length;
+  if (openCustodies === 0 && Math.abs(custodyGl) > 1) {
+    results.push({
+      check: 'ledger_custody_residual',
+      severity: 'warn',
+      facts: { custodyGl, openCustodies },
+      text: `حساب عهد المناديب (1107) فيه رصيد ${EGP(custodyGl)} ج.م ومفيش أي عهدة مفتوحة — المفروض يكون صفر. الرصيد ده معناه إن قيمة بضاعة اتصرفت مرتين (تكلفة بيع عهدة + إقرار عجز).`,
+      link: { kind: 'account', id: 'acc-1107' },
+    });
+  }
+  // YZ-38: production orders that have issued materials or received output but
+  // are NOT closed yet have no GL entry at all — the closure journal is what
+  // capitalises finished goods and relieves raw materials. Their net effect is
+  // real in the batch ledger and absent from the GL, so it is a named WIP
+  // reconciling item, not drift. Sign: issued materials leave the batches
+  // without a GL credit (+), received output enters them without a GL debit (−).
+  const closedOrderIds = new Set(
+    db.journalEntries
+      .filter(j => j.isPosted && j.sourceDocumentType === 'production_order_close')
+      .map(j => String(j.sourceDocumentId))
+  );
+  let wipUnposted = 0;
+  for (const o of db.productionOrders || []) {
+    if (closedOrderIds.has(o.id) || o.status === 'cancelled') continue;
+    const num = String(o.orderNumber);
+    for (const t of db.inventoryTransactions || []) {
+      if (String(t.documentNumber) !== num) continue;
+      const type = String(t.documentType);
+      if (type === 'صرف خامات لأمر إنتاج') wipUnposted += (t.totalCost || 0);
+      else if (type === 'أمر إنتاج تام') wipUnposted -= (t.totalCost || 0);
+    }
+  }
+  const inventoryDiff = Math.abs(glInventoryTotal - (physicalInventoryTotal + wipUnposted));
   if (inventoryDiff > 1) {
     results.push({
       check: 'ledger_inventory_value_mismatch',
       severity: 'warn',
-      facts: { glInventoryTotal, physicalInventoryTotal, diff: inventoryDiff },
-      text: `قيمة المخزون في دليل الحسابات (${EGP(glInventoryTotal)} ج.م) لا تطابق تقييم المخزون الفعلي من الأرصدة (${EGP(physicalInventoryTotal)} ج.م) — فرق ${EGP(inventoryDiff)} ج.م. راجع حركات مخزون بقيد يدوي أو تسويات لم تمر بنفس المسار.`,
+      facts: { glInventoryTotal, physicalInventoryTotal, wipUnposted, diff: inventoryDiff },
+      text: `قيمة المخزون في دليل الحسابات (${EGP(glInventoryTotal)} ج.م) لا تطابق تقييم المخزون الفعلي من الأرصدة (${EGP(physicalInventoryTotal)} ج.م) + إنتاج تحت التشغيل غير مُرحّل (${EGP(wipUnposted)} ج.م) — فرق ${EGP(inventoryDiff)} ج.م. راجع حركات مخزون بقيد يدوي أو تسويات لم تمر بنفس المسار.`,
       link: { kind: 'account', id: 'acc-1108' },
     });
   }
@@ -670,6 +779,7 @@ export function runAnalystChecks(db: ERPDatabaseSchema): AnalystCheckResult[] {
     ...checkMargins(db),
     ...checkPriceOutliers(db),
     ...checkCustomerDebts(db),
+    ...checkCustomerActivity(db),
     ...checkJournalEntries(db),
     ...checkReversedBalances(db),
     ...checkInventoryAndPurchasing(db),

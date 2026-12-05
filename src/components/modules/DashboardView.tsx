@@ -10,6 +10,7 @@ import { SettingsService } from '../../services/settings';
 import { PageHeader, SectionCard, EmptyState, formatEGP, formatNum } from '../ui';
 import { MonthlyRevenueChart } from '../charts/MonthlyRevenueChart';
 import { runAnalystChecks, AnalystCheckResult, AnalystLink } from '../../services/analystChecks';
+import { computeMonthlySales, monthAdd, monthLabelAr } from '../../services/salesAnalysis';
 import { explainAnalystNotes, canAutoRunAiExplain } from '../../services/analystExplain';
 
 /** Maps a note's document link to the existing (module-level, not
@@ -215,27 +216,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
 
   // ---- Simple charts from real data ----
 
-  // Revenue vs COGS vs Profit by month (last 6 months from posted sales invoices)
+  // Revenue vs COGS vs Profit by month (last 6 months).
+  // YZ-32: this chart used to sum every posted invoice — isTest documents
+  // included — on VAT-inclusive totals, so it showed a different number than the
+  // Smart Analyst on the same screen (October 795,218 vs 102,600 in testing).
+  // Both now read the same pure service (salesAnalysis.ts): net of VAT, net of
+  // posted returns, test invoices excluded, and a month with no invoices stays
+  // in the series as a zero.
   const monthlySeries = React.useMemo(() => {
-    const months: Array<{ key: string; label: string; revenue: number; cogs: number }> = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const label = d.toLocaleDateString('ar-EG', { month: 'short' });
-      months.push({ key, label, revenue: 0, cogs: 0 });
-    }
-    const byKey = new Map(months.map(m => [m.key, m]));
-    db.salesInvoices
-      .filter(i => i.status === 'posted')
-      .forEach(inv => {
-        const m = byKey.get(inv.date.slice(0, 7));
-        if (m) {
-          m.revenue += inv.totalAmountEGP;
-          m.cogs += inv.cogsTotal || 0;
-        }
-      });
-    return months;
-  }, [db.salesInvoices, now]);
+    const nowMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const report = computeMonthlySales(db, { from: monthAdd(nowMonth, -5), to: nowMonth });
+    return report.rows.map(r => ({
+      key: r.month,
+      label: monthLabelAr(r.month).split(' ')[0],
+      revenue: r.revenueNet,
+      cogs: r.cogsNet,
+    }));
+  }, [db, now]);
 
   // Inventory value per warehouse (from perpetual batches)
   const warehouseSeries = React.useMemo(() => {

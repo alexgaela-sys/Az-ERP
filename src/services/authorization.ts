@@ -14,6 +14,15 @@ export interface GuardOptions {
   userId?: string;
   userName?: string;
   isTest?: boolean;
+  /**
+   * YZ-51 (بند 17): explicit opt-in for a genuine internal runner (seeding,
+   * background jobs, the app's own bootstrap) that has no browser session. It
+   * used to be the DEFAULT: any call with no session and no resolvable userId was
+   * silently treated as a trusted "System Runner", so code executed from the
+   * console — or any path that lost its session — passed every permission check.
+   * It is now denied unless the caller says so on purpose.
+   */
+  systemRunner?: boolean;
 }
 
 export interface GuardResult {
@@ -81,10 +90,26 @@ export class AuthorizationService {
         }
         return { allowed: true, userId: user.id, userName: user.name };
       }
-      // Unknown userId label from a script → trusted system runner
+      // Unknown userId label from a script — falls through to the closed gate below.
     }
 
-    return { allowed: true, userId: options?.userId || this.SYSTEM_USER_ID, userName: options?.userName || 'System Runner' };
+    if (options?.systemRunner === true) {
+      return { allowed: true, userId: options.userId || this.SYSTEM_USER_ID, userName: options.userName || 'System Runner' };
+    }
+    // YZ-51 (بند 17): outside a browser (Node scripts, seeding, background work)
+    // there is no session by design — that context stays a trusted runner. INSIDE
+    // the browser a missing session is a lost/expired login or code running from
+    // the console, and it must never pass a permission check.
+    const inBrowser = typeof window !== 'undefined';
+    if (!inBrowser) {
+      return { allowed: true, userId: options?.userId || this.SYSTEM_USER_ID, userName: options?.userName || 'System Runner' };
+    }
+    return {
+      allowed: false,
+      error: 'انتهت جلسة الدخول — سجّل الدخول تاني قبل تنفيذ أي عملية',
+      userId: options?.userId || '',
+      userName: options?.userName || '',
+    };
   }
 
   /**
@@ -107,7 +132,13 @@ export class AuthorizationService {
     };
     if (session && session.user) return check(session.user.id);
     if (options?.userId && db.users.some(u => u.id === options.userId)) return check(options.userId);
-    return { allowed: true, userId: options?.userId || this.SYSTEM_USER_ID, userName: options?.userName || 'System Runner' };
+    if (options?.systemRunner === true) {
+      return { allowed: true, userId: options.userId || this.SYSTEM_USER_ID, userName: options.userName || 'System Runner' };
+    }
+    if (typeof window === 'undefined') {
+      return { allowed: true, userId: options?.userId || this.SYSTEM_USER_ID, userName: options?.userName || 'System Runner' };
+    }
+    return { allowed: false, error: denied, userId: options?.userId || '', userName: options?.userName || '' };
   }
 
   /**

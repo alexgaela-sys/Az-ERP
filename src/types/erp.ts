@@ -465,6 +465,11 @@ export interface SalesInvoice {
   journalEntryId?: string;
   notes?: string;
   exportShipmentId?: string;
+  /** YZ-49 (بند 10): set on the OLD invoice when a Super Admin edits it in place —
+   *  it points at the replacement invoice that now carries the corrected values. */
+  revisedIntoInvoiceId?: string;
+  /** YZ-49 (بند 10): set on the REPLACEMENT invoice, pointing back at the one it replaced. */
+  replacesInvoiceId?: string;
   /** Invoice-level tax treatment. Absent = legacy/current behavior (line rates govern). */
   taxTreatment?: 'taxable' | 'exempt';
   /**
@@ -597,6 +602,10 @@ export interface PurchaseInvoice {
   journalEntryId?: string;
   notes?: string;
   isTest?: boolean;
+  /** YZ-49 (بند 10): set on the OLD purchase invoice when it was edited in place. */
+  revisedIntoInvoiceId?: string;
+  /** YZ-49 (بند 10): set on the replacement purchase invoice. */
+  replacesInvoiceId?: string;
 }
 
 export interface PurchaseInvoiceLine {
@@ -1123,6 +1132,13 @@ export interface AppSettings {
    *  in practice (not enforced — an operator who sets it higher than the
    *  main threshold simply gets nothing flagged, which is their choice). */
   fxNeverFlagBelowPercent?: number;
+  /** Monthly-deviation report (smart-analyst trend): the revenue drop % vs the
+   *  previous month that makes a month worth flagging. Default 15, adjustable,
+   *  always positive. */
+  salesRevenueDropThresholdPercent?: number;
+  /** Monthly-deviation report: the margin drop in POINTS vs the previous month
+   *  that makes a month worth flagging. Default 5, adjustable, always positive. */
+  salesMarginDropThresholdPoints?: number;
 }
 
 /**
@@ -1158,7 +1174,7 @@ export interface AuditLog {
   userId: string;
   userName: string;
   module: string;
-  action: 'login' | 'login_failed' | 'create' | 'edit' | 'approve' | 'post' | 'cancel' | 'reverse';
+  action: 'login' | 'login_failed' | 'create' | 'edit' | 'update' | 'approve' | 'post' | 'cancel' | 'reverse';
   recordId: string;
   previousValue?: string;
   newValue?: string;

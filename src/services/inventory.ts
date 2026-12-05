@@ -87,6 +87,12 @@ export interface ItemCardResult {
   totalIn: number;
   totalOut: number;
   closingValue: number;
+  /**
+   * YZ-50 (بند 19/20): true when the caller's role may not see costs/prices. The
+   * quantities are still complete — only unitCost/value/closingValue are zeroed,
+   * so a storekeeper gets the movements without the money.
+   */
+  pricesHidden?: boolean;
 }
 
 const MOVEMENT_LABELS_AR: Record<string, string> = {
@@ -522,6 +528,10 @@ export class InventoryEngine {
      *  leaving it mixed into real stock forever. */
     isTest?: boolean
   ): { success: boolean; error?: string; outTransaction?: InventoryTransaction; inTransaction?: InventoryTransaction; actualCost?: number } {
+    // YZ-45 (بند 15): a warehouse transfer moves stock between warehouses with no
+    // guard of its own. Requires inventory:edit.
+    const guard = AuthorizationService.enforce('inventory', 'edit', { isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     if (sourceWarehouseId === targetWarehouseId) {
       return { success: false, error: 'لا يمكن التحويل لنفس المستودع' };
     }
@@ -699,6 +709,12 @@ export class InventoryEngine {
     toDate?: string;
   }): ItemCardResult {
     const db = erpDb.getSnapshot();
+    // YZ-50 (بند 19/20): costs used to reach a storekeeper inside the service
+    // result (item card unitCost/closingValue, movement rows) even though the
+    // screens hid them with CSS only. The 'prices' module permission now decides:
+    // no price access → the quantities stay, every money field is zeroed here,
+    // not hidden in the browser.
+    const pricesHidden = !AuthorizationService.enforce('prices', 'view').allowed;
     const item = db.items.find(i => i.id === params.itemId);
     const unitNameAr = db.units.find(u => u.id === item?.baseUnitId)?.nameAr || '';
     const warehouseId = params.warehouseId && params.warehouseId !== 'all' ? params.warehouseId : '';
@@ -747,8 +763,8 @@ export class InventoryEngine {
         quantityIn: t.quantityIn || 0,
         quantityOut: t.quantityOut || 0,
         runningBalance: 0,
-        unitCost: t.unitCost || 0,
-        value: (t.quantityIn || 0) > 0 ? (t.quantityIn || 0) * (t.unitCost || 0) : -(t.totalCost || 0),
+        unitCost: pricesHidden ? 0 : (t.unitCost || 0),
+        value: pricesHidden ? 0 : ((t.quantityIn || 0) > 0 ? (t.quantityIn || 0) * (t.unitCost || 0) : -(t.totalCost || 0)),
         link: movementLink(t.movementType, t.documentNumber),
       }));
 
@@ -760,7 +776,7 @@ export class InventoryEngine {
 
     const closingBalance = running;
     const actualBalance = this.getItemBalance(params.itemId, warehouseId || undefined);
-    const closingValue = this.getItemValue(params.itemId, warehouseId || undefined);
+    const closingValue = pricesHidden ? 0 : this.getItemValue(params.itemId, warehouseId || undefined);
 
     return {
       itemId: params.itemId,
@@ -780,6 +796,7 @@ export class InventoryEngine {
       totalIn: rows.reduce((s, r) => s + r.quantityIn, 0),
       totalOut: rows.reduce((s, r) => s + r.quantityOut, 0),
       closingValue,
+      pricesHidden,
     };
   }
 }

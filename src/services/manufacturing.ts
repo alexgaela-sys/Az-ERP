@@ -641,6 +641,8 @@ export class ManufacturingEngine {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; error?: string; accountId?: string; journalEntryId?: string } {
+    const guard = AuthorizationService.enforce('costing', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const order = db.productionOrders.find(o => o.id === params.orderId);
     if (!order) return { success: false, error: 'أمر الإنتاج غير موجود' };
@@ -1064,6 +1066,8 @@ export class ManufacturingEngine {
     /** Marks the waste-reconciliation journal as test data (QA-12). */
     isTest?: boolean;
   }): { success: boolean; error?: string; warning?: string } {
+    const guard = AuthorizationService.enforce('manufacturing', 'post', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const order = db.productionOrders.find(o => o.id === params.orderId);
     if (!order) return { success: false, error: 'أمر الإنتاج غير موجود' };
@@ -1380,6 +1384,10 @@ export class ManufacturingEngine {
       }>;
     }
   ): { success: boolean; error?: string; mode?: 'full' | 'partial' } {
+    // YZ-45 (بند 15): closing a production order posts the finished-goods entry and
+    // disposes variances — it had no guard at all. Requires manufacturing:approve.
+    const guard = AuthorizationService.enforce('manufacturing', 'approve', { userId, userName });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const order = db.productionOrders.find(o => o.id === orderId);
     if (!order) return { success: false, error: 'أمر الإنتاج غير موجود' };
