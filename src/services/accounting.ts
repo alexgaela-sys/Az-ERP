@@ -301,11 +301,22 @@ export class AccountingEngine {
       };
     }
 
-    // Verify current date period is open
+    // YZ-46 (بند 11): a reversal used to be dated TODAY no matter when the original
+    // was posted, and only today's period was checked. Cancelling a September
+    // invoice in December left September's report showing a live invoice while the
+    // reversal sat in December — the closed month was never corrected, and its
+    // figures silently stopped matching the ledger. The reversal now carries the
+    // ORIGINAL entry's date, so the month it was booked in nets out, and that
+    // month's period must be open — a closed period is never rewritten behind the
+    // user's back; reopen it first from the periods tab.
     const todayStr = new Date().toISOString().split('T')[0];
-    const periodCheck = this.isPeriodOpen(todayStr);
+    const reversalDate = String(original.date || todayStr).slice(0, 10) || todayStr;
+    const periodCheck = this.isPeriodOpen(reversalDate);
     if (!periodCheck.isOpen) {
-      return { success: false, error: `لا يمكن إجراء قيد عكسي: ${periodCheck.errorAr}` };
+      return {
+        success: false,
+        error: `لا يمكن إجراء قيد عكسي: القيد الأصلي بتاريخ ${reversalDate} — ${periodCheck.errorAr}`,
+      };
     }
 
     let reversalEntry: JournalEntry | undefined;
@@ -324,13 +335,13 @@ export class AccountingEngine {
       }));
 
       const count = draft.journalEntries.length + 1;
-      const reversalNumber = `REV-${new Date().getFullYear()}-${String(count).padStart(5, '0')}`;
+      const reversalNumber = `REV-${reversalDate.slice(0, 4)}-${String(count).padStart(5, '0')}`;
       const revId = generateErpId('rev');
 
       reversalEntry = {
         id: revId,
         entryNumber: reversalNumber,
-        date: todayStr,
+        date: reversalDate,
         reference: `عكس قيد ${origInDraft.entryNumber}`,
         description: `قيد عكسي وإلغاء للقيد رقم ${origInDraft.entryNumber}: ${reason}`,
         sourceDocumentType: 'journal_reversal',

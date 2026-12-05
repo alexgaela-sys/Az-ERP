@@ -330,7 +330,7 @@ export const SalesView: React.FC = () => {
   // keyed on exactly the inputs that can change their result. Previously
   // this filtered db.salesInvoices and then re-filtered the result 5 more
   // times on every single render, even when nothing relevant changed.
-  const { filteredInvoices, invoiceTotalsByCurrency, localFiltered, exportFiltered } = useMemo(() => {
+  const { filteredInvoices, invoiceTotalsByCurrency, cancelledCount, localFiltered, exportFiltered } = useMemo(() => {
     const filtered = db.salesInvoices.filter(inv => {
       const cust = db.customers.find(c => c.id === inv.customerId);
       const text = `${inv.invoiceNumber} ${cust?.name || ''}`.toLowerCase();
@@ -342,17 +342,23 @@ export const SalesView: React.FC = () => {
 
     // R-21 — per-currency totals of the current filter (local EGP sales vs export
     // USD sales stay apart; each is labelled with its own currency).
+    // YZ-48 (بند 12): a cancelled invoice stays visible in the table (with its
+    // "ملغاة" badge) but is never counted in the totals — it kept inflating the
+    // per-currency totals and the invoice count after cancellation.
+    const counted = filtered.filter(i => i.status === 'posted');
     const totalsByCurrency = (['EGP', 'USD'] as const)
       .map(cur => ({
         currency: cur,
-        count: filtered.filter(i => i.currency === cur).length,
-        total: filtered.filter(i => i.currency === cur).reduce((s, i) => s + (i.totalAmountEGP || 0), 0),
-        original: filtered.filter(i => i.currency === cur).reduce((s, i) => s + (i.totalAmount || 0), 0),
+        count: counted.filter(i => i.currency === cur).length,
+        total: counted.filter(i => i.currency === cur).reduce((s, i) => s + (i.totalAmountEGP || 0), 0),
+        original: counted.filter(i => i.currency === cur).reduce((s, i) => s + (i.totalAmount || 0), 0),
       }))
       .filter(g => g.count > 0);
+    const cancelledCount = filtered.length - counted.length;
 
     return {
       filteredInvoices: filtered,
+      cancelledCount,
       invoiceTotalsByCurrency: totalsByCurrency,
       localFiltered: filtered.filter(i => i.channel !== 'export'),
       exportFiltered: filtered.filter(i => i.channel === 'export'),
@@ -425,7 +431,10 @@ export const SalesView: React.FC = () => {
           </select>
         </div>
         <div className="text-xs font-semibold text-slate-500">
-          إجمالي الفواتير: <span className="font-bold text-slate-900">{filteredInvoices.length}</span>
+          إجمالي الفواتير: <span className="font-bold text-slate-900">{filteredInvoices.length - cancelledCount}</span>
+          {cancelledCount > 0 && (
+            <span className="mr-2 font-bold text-rose-600">(ملغاة: {cancelledCount} — غير محسوبة في الإجماليات)</span>
+          )}
           {invoiceTotalsByCurrency.length > 0 && (
             <span className="mr-3">
               ({invoiceTotalsByCurrency.map(g => `${g.count} ${g.currency === 'USD' ? '$' : 'ج.م'} ${g.total.toLocaleString('ar-EG', { maximumFractionDigits: 2 })}`).join(' · ')})

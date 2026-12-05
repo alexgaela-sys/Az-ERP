@@ -90,6 +90,16 @@ export class DocumentAdminService {
       }
     }
 
+    // YZ-46 (بند 11): cancelling a document that sits in a CLOSED accounting period
+    // used to go through: the reversal landed in today's period, the closed month
+    // kept showing the document as live, and the two stopped agreeing. A closed
+    // period is only touched after it is reopened on purpose.
+    const docDate = String((doc as any).date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const periodCheck = AccountingEngine.isPeriodOpen(docDate);
+    if (!periodCheck.isOpen) {
+      return this.fail(`لا يمكن إلغاء ${number}: المستند بتاريخ ${docDate} — ${periodCheck.errorAr}`);
+    }
+
     const journals = this.journalsOf([doc.id]).filter(j => !j.isReversed);
     const txs = this.txsOf([number]);
     const invErr = this.checkInventory(txs);
@@ -185,6 +195,22 @@ export class DocumentAdminService {
         if (s) s.currentBalance = r2((s.currentBalance || 0) + doc!.totalAmount + (doc!.totalVat || 0));
       }
 
+      // YZ-47 (بند 13): the receipts allocated to this invoice were left pointing at
+      // a cancelled document — the customer's money showed as "paid against invoice
+      // X" while X no longer existed, and the credit it left behind was invisible.
+      // The allocation is released here so the receipt stands as unallocated credit
+      // on the customer's account (the balance movement above already produced it).
+      let releasedAllocations = 0;
+      if (kind === 'sales_invoice' || kind === 'purchase_invoice') {
+        const invType = kind === 'sales_invoice' ? 'sales' : 'purchase';
+        const keep: typeof draft.paymentAllocations = [];
+        for (const a of draft.paymentAllocations) {
+          if (a.invoiceId === docId && a.invoiceType === invType) { releasedAllocations += Number(a.allocatedAmount) || 0; continue; }
+          keep.push(a);
+        }
+        draft.paymentAllocations = keep;
+      }
+
       // cash documents: drop the linked treasury receipt, rep-custody sale lines
       const jIds = new Set(journals.map(j => j.id));
       draft.treasuryTransactions = draft.treasuryTransactions.filter(t => !(t.journalEntryId && jIds.has(t.journalEntryId)));
@@ -208,7 +234,8 @@ export class DocumentAdminService {
         id: generateErpId('aud'), timestamp: new Date().toISOString(),
         userId: guard.userId, userName: guard.userName || 'Super Admin',
         module: 'إدارة المستندات', action: 'cancel', recordId: docId,
-        description: `إلغاء ${number} (${kind}) — السبب: ${reason}`,
+        description: `إلغاء ${number} (${kind}) — السبب: ${reason}`
+          + (releasedAllocations > 0 ? ` — تم تحرير تخصيصات بقيمة ${releasedAllocations.toLocaleString('ar-EG')} ج.م لتصبح رصيدًا دائنًا غير مخصص` : ''),
       });
     });
     return { success: true, reversedJournals: reversed };

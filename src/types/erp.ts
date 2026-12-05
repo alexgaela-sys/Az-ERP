@@ -1165,7 +1165,7 @@ export interface AuditLog {
   userId: string;
   userName: string;
   module: string;
-  action: 'login' | 'login_failed' | 'create' | 'edit' | 'approve' | 'post' | 'cancel' | 'reverse';
+  action: 'login' | 'login_failed' | 'create' | 'edit' | 'update' | 'approve' | 'post' | 'cancel' | 'reverse';
   recordId: string;
   previousValue?: string;
   newValue?: string;

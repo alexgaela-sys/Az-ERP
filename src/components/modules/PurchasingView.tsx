@@ -335,6 +335,9 @@ export const PurchasingView: React.FC = () => {
     const text = `${inv.invoiceNumber} ${sup?.name || ''} ${inv.reference || ''}`.toLowerCase();
     return text.includes(searchQuery.toLowerCase());
   });
+  // YZ-48 (بند 12): cancelled invoices stay in the table with their badge but are
+  // not counted as live purchase invoices.
+  const cancelledInvoiceCount = filteredInvoices.filter(i => i.status !== 'posted').length;
 
   return (
     <div className="space-y-6">
@@ -401,7 +404,10 @@ export const PurchasingView: React.FC = () => {
               />
             </div>
             <span className="text-xs text-slate-500 font-semibold">
-              إجمالي الفواتير: <span className="font-bold text-slate-900">{filteredInvoices.length}</span>
+              إجمالي الفواتير: <span className="font-bold text-slate-900">{filteredInvoices.length - cancelledInvoiceCount}</span>
+              {cancelledInvoiceCount > 0 && (
+                <span className="mr-2 font-bold text-rose-600">(ملغاة: {cancelledInvoiceCount})</span>
+              )}
             </span>
           </div>
 
