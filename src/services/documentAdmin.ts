@@ -123,7 +123,7 @@ export class DocumentAdminService {
     // ---- 1) GL: reverse every journal of the document ----
     let reversed = 0;
     for (const j of journals) {
-      const res = AccountingEngine.reverseJournal(j.id, `إلغاء ${number}: ${reason}`, guard.userId, guard.userName);
+      const res = AccountingEngine.reverseJournal(j.id, `إلغاء ${number}: ${reason}`, guard.userId, guard.userName, { allowDocumentOwned: true });
       if (!res.success) {
         return { success: false, reversedJournals: reversed, error: `فشل عكس القيد ${j.entryNumber}: ${res.error}` };
       }

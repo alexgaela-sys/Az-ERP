@@ -125,6 +125,15 @@ export class WorkflowService {
     const warehouse = db.warehouses.find(w => w.id === params.warehouseId);
     if (!warehouse) return { success: false, error: 'المستودع غير صالح' };
 
+    // YZ-open-items #5: the same USD rate guard the sales invoice has. A USD
+    // purchase invoice at rate 1 used to post silently, so the received stock
+    // (and every cost derived from it) was valued at a fraction of its real EGP
+    // cost with no warning anywhere.
+    if (params.currency === 'USD') {
+      const rateError = WorkflowService.usdRateError(params.exchangeRate, params.date);
+      if (rateError) return { success: false, error: rateError };
+    }
+
     // YZ-14 fix: a purchase invoice with the SAME supplier reference number
     // as one already recorded for that supplier used to be accepted with no
     // check at all — unlike a sales invoice number (which the system
@@ -384,6 +393,30 @@ export class WorkflowService {
    * Supports Promotions: Buy 10 get 1 free (free quantity with price = 0, reduces stock, included in COGS)
    * Credit Limit Warning Only: does NOT block sale
    */
+  /**
+   * Shared USD exchange-rate reasonableness guard (YZ-open-items #5): a rate more
+   * than 50% away from the official CBE rate for the document date — or outside a
+   * data-agnostic 5–500 band when no official rate is cached for that date — is a
+   * typo, not a price. Returns the Arabic error, or null when the rate is fine.
+   *
+   * Sales invoices had this guard; purchase invoices skipped it entirely, so a USD
+   * purchase invoice with a rate of 1 (or 5000) posted silently and distorted the
+   * EGP cost of everything it received.
+   */
+  private static usdRateError(exchangeRate: number, date: string): string | null {
+    if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) return 'سعر الصرف غير صالح';
+    const official = FxRateCheckService.getOfficialRateForDate(date);
+    if (official) {
+      const diffPercent = Math.abs((exchangeRate - official.rate) / official.rate) * 100;
+      if (diffPercent > 50) {
+        return `سعر الصرف (${exchangeRate}) بعيد جدًا عن السعر الرسمي (${official.rate.toFixed(2)} بتاريخ ${official.asOfDate}) — تأكد من الرقم قبل الحفظ`;
+      }
+    } else if (exchangeRate < 5 || exchangeRate > 500) {
+      return `سعر الصرف (${exchangeRate}) غير منطقي — تأكد من الرقم قبل الحفظ`;
+    }
+    return null;
+  }
+
   public static createSalesInvoice(params: {
     customerId: string;
     channel: 'retail' | 'wholesale' | 'export';
@@ -478,21 +511,8 @@ export class WorkflowService {
     // absolute, data-agnostic 5–500 sanity band when no official rate is
     // cached yet for this date) is not "worth reviewing", it's a typo.
     if (params.currency === 'USD') {
-      if (!Number.isFinite(params.exchangeRate) || params.exchangeRate <= 0) {
-        return { success: false, error: 'سعر الصرف غير صالح' };
-      }
-      const official = FxRateCheckService.getOfficialRateForDate(params.date);
-      if (official) {
-        const diffPercent = Math.abs((params.exchangeRate - official.rate) / official.rate) * 100;
-        if (diffPercent > 50) {
-          return {
-            success: false,
-            error: `سعر الصرف (${params.exchangeRate}) بعيد جدًا عن السعر الرسمي (${official.rate.toFixed(2)} بتاريخ ${official.asOfDate}) — تأكد من الرقم قبل الحفظ`,
-          };
-        }
-      } else if (params.exchangeRate < 5 || params.exchangeRate > 500) {
-        return { success: false, error: `سعر الصرف (${params.exchangeRate}) غير منطقي — تأكد من الرقم قبل الحفظ` };
-      }
+      const rateError = WorkflowService.usdRateError(params.exchangeRate, params.date);
+      if (rateError) return { success: false, error: rateError };
     }
 
     const warehouse = db.warehouses.find(w => w.id === params.warehouseId);
@@ -1950,6 +1970,14 @@ export class WorkflowService {
     const item = db.items.find(i => i.id === params.itemId);
     if (!item) return { success: false, error: 'الصنف غير معرف' };
 
+    // YZ-open-items #6: a quality inspection with a zero (or negative) inspected
+    // quantity used to be accepted, producing an inspection record that says
+    // nothing was inspected while still routing stock and appearing in reports.
+    // The routing variant already refused it; this older entry point did not.
+    if (!Number.isFinite(Number(params.inspectedQuantity)) || Number(params.inspectedQuantity) <= 0) {
+      return { success: false, error: `كمية الفحص يجب أن تكون أكبر من صفر (المُدخلة: ${params.inspectedQuantity})` };
+    }
+
     // Determine target warehouse based on destination chosen by quality personnel
     let targetWh = 'wh-local';
     if (params.destination === 'raw_materials' || params.destination === 'recycling') targetWh = 'wh-raw';
@@ -2957,12 +2985,12 @@ export class WorkflowService {
     // 1) reverse the revenue entry (and the cost entry when one exists)
     const reversalIds: string[] = [];
     if (doc.journalEntryId) {
-      const rev = AccountingEngine.reverseJournal(doc.journalEntryId, `إلغاء بيع سكراب ${doc.docNumber}: ${reason}`, params.userId || 'usr-admin', params.userName || 'مدير النظام');
+      const rev = AccountingEngine.reverseJournal(doc.journalEntryId, `إلغاء بيع سكراب ${doc.docNumber}: ${reason}`, params.userId || 'usr-admin', params.userName || 'مدير النظام', { allowDocumentOwned: true });
       if (!rev.success) return { success: false, error: rev.error };
       reversalIds.push(rev.reversalEntry!.id);
     }
     if (doc.costJournalEntryId) {
-      const rev = AccountingEngine.reverseJournal(doc.costJournalEntryId, `إلغاء بيع سكراب ${doc.docNumber}: ${reason}`, params.userId || 'usr-admin', params.userName || 'مدير النظام');
+      const rev = AccountingEngine.reverseJournal(doc.costJournalEntryId, `إلغاء بيع سكراب ${doc.docNumber}: ${reason}`, params.userId || 'usr-admin', params.userName || 'مدير النظام', { allowDocumentOwned: true });
       if (!rev.success) return { success: false, error: rev.error };
       reversalIds.push(rev.reversalEntry!.id);
     }

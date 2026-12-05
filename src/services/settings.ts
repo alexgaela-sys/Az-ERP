@@ -127,4 +127,96 @@ export class SettingsService {
     });
     return { success: true, value: percent };
   }
+
+  /** Monthly-deviation report: revenue drop % vs the previous month that makes
+   *  a month worth flagging (default 15, always positive). Read by the Smart
+   *  Analyst's trend check and by the sales-analysis report, so both agree. */
+  public static getSalesRevenueDropThresholdPercent(): number {
+    return this.readSalesThresholds(erpDb.getSnapshot()).revenueDropPercent;
+  }
+
+  /** Pure reader for the two monthly-deviation thresholds, so a check that is
+   *  handed a snapshot (the Smart Analyst) applies exactly the same values and
+   *  defaults as the settings screen — one source of truth, no duplicated 15/5. */
+  public static readSalesThresholds(db: { settings?: { salesRevenueDropThresholdPercent?: number; salesMarginDropThresholdPoints?: number } }): {
+    revenueDropPercent: number;
+    marginDropPoints: number;
+  } {
+    const r = Number(db.settings?.salesRevenueDropThresholdPercent);
+    const m = Number(db.settings?.salesMarginDropThresholdPoints);
+    return {
+      revenueDropPercent: Number.isFinite(r) && r > 0 ? r : 15,
+      marginDropPoints: Number.isFinite(m) && m > 0 ? m : 5,
+    };
+  }
+
+  /** Monthly-deviation report: margin drop in POINTS vs the previous month that
+   *  makes a month worth flagging (default 5, always positive). */
+  public static getSalesMarginDropThresholdPoints(): number {
+    return this.readSalesThresholds(erpDb.getSnapshot()).marginDropPoints;
+  }
+
+  public static setSalesRevenueDropThresholdPercent(params: {
+    percent: number;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string; value?: number } {
+    const guard = AuthorizationService.enforce('sales', 'edit', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const percent = Number(params.percent);
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      return { success: false, error: 'حد تنبيه نزول المبيعات يجب أن يكون رقمًا أكبر من صفر وأقل من أو يساوي 100' };
+    }
+    const previous = this.getSalesRevenueDropThresholdPercent();
+    erpDb.mutate(draft => {
+      draft.settings = { ...(draft.settings || { expiryWarningDays: 10 }), salesRevenueDropThresholdPercent: percent };
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'المبيعات - الإعدادات',
+        action: 'edit',
+        recordId: 'settings.salesRevenueDropThresholdPercent',
+        description: `تعديل حد تنبيه نزول المبيعات الشهرية من ${previous}٪ إلى ${percent}٪`,
+      });
+    });
+    return { success: true, value: percent };
+  }
+
+  public static setSalesMarginDropThresholdPoints(params: {
+    points: number;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string; value?: number } {
+    const guard = AuthorizationService.enforce('sales', 'edit', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const points = Number(params.points);
+    if (!Number.isFinite(points) || points <= 0 || points > 100) {
+      return { success: false, error: 'حد تنبيه نزول الهامش يجب أن يكون رقمًا أكبر من صفر وأقل من أو يساوي 100 نقطة' };
+    }
+    const previous = this.getSalesMarginDropThresholdPoints();
+    erpDb.mutate(draft => {
+      draft.settings = { ...(draft.settings || { expiryWarningDays: 10 }), salesMarginDropThresholdPoints: points };
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'المبيعات - الإعدادات',
+        action: 'edit',
+        recordId: 'settings.salesMarginDropThresholdPoints',
+        description: `تعديل حد تنبيه نزول الهامش الشهري من ${previous} نقطة إلى ${points} نقطة`,
+      });
+    });
+    return { success: true, value: points };
+  }
 }
