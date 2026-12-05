@@ -1123,6 +1123,13 @@ export interface AppSettings {
    *  in practice (not enforced — an operator who sets it higher than the
    *  main threshold simply gets nothing flagged, which is their choice). */
   fxNeverFlagBelowPercent?: number;
+  /** Monthly-deviation report (smart-analyst trend): the revenue drop % vs the
+   *  previous month that makes a month worth flagging. Default 15, adjustable,
+   *  always positive. */
+  salesRevenueDropThresholdPercent?: number;
+  /** Monthly-deviation report: the margin drop in POINTS vs the previous month
+   *  that makes a month worth flagging. Default 5, adjustable, always positive. */
+  salesMarginDropThresholdPoints?: number;
 }
 
 /**
