@@ -176,6 +176,12 @@ export const CustomersView: React.FC = () => {
   // Payment form state
   const [paymentAmount, setPaymentAmount] = useState(5000);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank' | 'cheque'>('cash');
+  // YZ-01: when the receipt settles one specific USD invoice, recording this
+  // lets recordCustomerPayment anchor the GL credit to that invoice's own
+  // historical exchange rate and recognize the currency difference — without
+  // it, a USD receipt at a different rate than the invoice's own rate never
+  // recognized any FX gain/loss at all.
+  const [fxAnchorInvoiceId, setFxAnchorInvoiceId] = useState('');
   const [bankAccountId, setBankAccountId] = useState('bank-1');
   const [chequeNumber, setChequeNumber] = useState('');
   const [paymentRef, setPaymentRef] = useState('');
@@ -292,6 +298,7 @@ export const CustomersView: React.FC = () => {
       chequeNumber: paymentMethod === 'cheque' ? chequeNumber : undefined,
       date: paymentDate,
       reference: paymentRef || 'سند تحصيل عميل',
+      allocatedInvoiceIds: fxAnchorInvoiceId ? [fxAnchorInvoiceId] : undefined,
       // F-WH: persist the actual documented withholding separately from cash.
       withholdingAmountEGP: wh > 0 ? wh : undefined,
       withholdingCertificateNo: whCertificate.trim() || undefined,
@@ -305,12 +312,16 @@ export const CustomersView: React.FC = () => {
       alert(res.error || 'خطأ في تسجيل التحصيل');
       return;
     }
+    if (res.noOpenInvoiceWarning) {
+      alert(res.noOpenInvoiceWarning);
+    }
 
     setShowPaymentModal(null);
     setWhAmount(0);
     setWhCertificate('');
     setWhDocumentDate('');
     setWhInvoiceId('');
+    setFxAnchorInvoiceId('');
   };
 
   // Filtered customer list (Fix 1, speed-fix list: memoized so a re-render
@@ -1361,6 +1372,28 @@ export const CustomersView: React.FC = () => {
                   <option value="cheque">شيك مصرفي (ورقة قبض)</option>
                 </select>
               </div>
+
+              {showPaymentModal.currency === 'USD' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    الفاتورة الدولارية المحصَّلة — لازمة لتسجيل فرق العملة إن وُجد
+                  </label>
+                  <select
+                    value={fxAnchorInvoiceId}
+                    onChange={(e) => setFxAnchorInvoiceId(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold"
+                  >
+                    <option value="">— بدون ربط بفاتورة محددة (دفعة عامة/مقدمة) —</option>
+                    {db.salesInvoices
+                      .filter(i => i.customerId === showPaymentModal.id && i.status === 'posted' && i.currency === 'USD')
+                      .map(i => (
+                        <option key={i.id} value={i.id}>
+                          {i.invoiceNumber} — {i.date} — إجمالي {i.totalAmount.toLocaleString('en-US')} USD — سعر الصرف وقتها {i.exchangeRate}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
 
               {paymentMethod === 'bank' && (
                 <div>

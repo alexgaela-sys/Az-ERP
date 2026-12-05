@@ -12,6 +12,70 @@ export interface AuthSession {
   loginAt: string;
 }
 
+// YZ-19 fix: the session used to be a bare, unsigned JSON object in
+// localStorage — anyone with devtools access could edit it directly (e.g.
+// swap user.id for another real user's id) and the app would accept it,
+// since getCurrentSession() did no integrity check at all. There is no
+// server in local mode to hold a real secret (anything embedded in the
+// bundled JS can in principle be read by a determined attacker), so this
+// is not cryptographic protection against someone willing to read the
+// source — but it does stop the realistic case: a casual edit of the
+// stored JSON in the browser's storage inspector. Every write to the
+// session now stores it alongside a signature over its own fields, and
+// every read verifies that signature before trusting the session.
+const SESSION_SALT = 'yz-erp-session-v1-\u0001-do-not-edit-by-hand';
+function hashString(s: string): string {
+  // Simple, fast, deterministic (FNV-1a-style) string hash. Not
+  // cryptographic — see note above — just enough to detect a hand-edited
+  // session object.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+function signSession(session: AuthSession): string {
+  return hashString(SESSION_SALT + session.user.id + '|' + session.token + '|' + session.loginAt);
+}
+function persistSession(session: AuthSession): void {
+  memorySession = session;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SESSION_KEY, JSON.stringify({ session, sig: signSession(session) }));
+    }
+  } catch (e) {
+    console.error('Failed to store auth session:', e);
+  }
+}
+
+// YZ-19 fix: lockout after repeated failed login attempts, local-mode only
+// (cloud-mode sign-in goes through Supabase Auth, which already rate-limits
+// and logs attempts server-side — duplicating that here would just be a
+// second, weaker copy). Tracked per normalized username in localStorage so
+// it survives a page reload; an in-memory fallback covers environments with
+// no localStorage (e.g. this service under tsx).
+const ATTEMPTS_KEY = 'abdullah_erp_login_attempts';
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+interface AttemptRecord { count: number; lockedUntil?: number }
+let memoryAttempts: Record<string, AttemptRecord> = {};
+function readAttempts(): Record<string, AttemptRecord> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(ATTEMPTS_KEY);
+      return raw ? JSON.parse(raw) : {};
+    }
+  } catch { /* fall through to memory */ }
+  return memoryAttempts;
+}
+function writeAttempts(data: Record<string, AttemptRecord>): void {
+  memoryAttempts = data;
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(data));
+  } catch { /* best-effort only */ }
+}
+
 export class AuthService {
   /**
    * Get current authenticated user session from localStorage or memory
@@ -21,8 +85,19 @@ export class AuthService {
       if (typeof localStorage !== 'undefined') {
         const stored = localStorage.getItem(SESSION_KEY);
         if (!stored) return memorySession;
-        const session = JSON.parse(stored) as AuthSession;
+        const parsed = JSON.parse(stored);
+        // Back-compat: a session saved by a build before YZ-19 (a bare
+        // AuthSession, no { session, sig } wrapper) is honored once, then
+        // re-signed on the next write — it is not itself a sign of tampering.
+        const session: AuthSession | undefined = parsed?.session ?? parsed;
+        const sig: string | undefined = parsed?.sig;
         if (!session || !session.user) return memorySession;
+        if (sig !== undefined && sig !== signSession(session)) {
+          // Tampered or corrupted: never trust it, and don't leave it around.
+          try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+          memorySession = null;
+          return null;
+        }
         return session;
       }
       return memorySession;
@@ -43,8 +118,41 @@ export class AuthService {
       return { success: false, messageAr: 'يرجى إدخال اسم المستخدم وكلمة المرور' };
     }
 
+    // YZ-19 fix: lockout after repeated failed attempts for this username.
+    const attempts = readAttempts();
+    const rec = attempts[rawUsername];
+    const now = Date.now();
+    if (rec?.lockedUntil && rec.lockedUntil > now) {
+      const minutesLeft = Math.ceil((rec.lockedUntil - now) / 60000);
+      return { success: false, messageAr: `تم قفل هذا الحساب مؤقتًا بعد محاولات دخول فاشلة متكررة. حاول مرة أخرى بعد ${minutesLeft} دقيقة` };
+    }
+
+    const recordFailedAttempt = (reason: string) => {
+      const a = readAttempts();
+      const prior = a[rawUsername]?.count || 0;
+      const count = prior + 1;
+      const next: AttemptRecord = { count };
+      if (count >= MAX_FAILED_ATTEMPTS) {
+        next.lockedUntil = Date.now() + LOCKOUT_MS;
+      }
+      a[rawUsername] = next;
+      writeAttempts(a);
+      erpDb.mutate(draft => {
+        draft.auditLogs.push({
+          id: generateErpId('aud'),
+          timestamp: new Date().toISOString(),
+          userId: 'usr-unknown',
+          userName: rawUsername,
+          module: 'الأمان والدخول',
+          action: 'login_failed',
+          recordId: rawUsername,
+          description: `محاولة دخول فاشلة لاسم المستخدم (${rawUsername}) — ${reason}${count >= MAX_FAILED_ATTEMPTS ? ' — تم قفل الحساب مؤقتًا' : ''}`,
+        });
+      });
+    };
+
     const db = erpDb.getSnapshot();
-    
+
     // Check in database users (supports 'admin', 'ادمن', etc.)
     let matchedUser = db.users.find(u => {
       const uName = u.username.toLowerCase();
@@ -70,10 +178,12 @@ export class AuthService {
     }
 
     if (!matchedUser) {
+      recordFailedAttempt('اسم مستخدم غير مسجل');
       return { success: false, messageAr: 'اسم المستخدم غير مسجل بالنظام' };
     }
 
     if (!matchedUser.active) {
+      recordFailedAttempt('حساب معطل');
       return { success: false, messageAr: 'هذا الحساب معطل حالياً، يرجى مراجعة المسؤول' };
     }
 
@@ -83,7 +193,14 @@ export class AuthService {
     const isBootstrapAdmin = matchedUser.id === 'usr-admin';
     const storedPassword = matchedUser.password || (isBootstrapAdmin ? '12345' : '');
     if (!storedPassword || rawPassword !== storedPassword) {
+      recordFailedAttempt('كلمة مرور خاطئة');
       return { success: false, messageAr: 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى' };
+    }
+
+    // Successful login: clear any failed-attempt history for this username.
+    {
+      const a = readAttempts();
+      if (a[rawUsername]) { delete a[rawUsername]; writeAttempts(a); }
     }
 
     // Update lastLogin + audit trail for the login action
@@ -115,14 +232,7 @@ export class AuthService {
       loginAt: nowIso,
     };
 
-    memorySession = session;
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-      }
-    } catch (e) {
-      console.error('Failed to store auth session:', e);
-    }
+    persistSession(session);
 
     return { success: true, session };
   }
@@ -139,12 +249,7 @@ export class AuthService {
       token: `cloud-${user.id}`,
       loginAt: nowIso,
     };
-    memorySession = session;
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    } catch (e) {
-      console.error('Failed to store auth session:', e);
-    }
+    persistSession(session);
     return session;
   }
 
@@ -153,12 +258,7 @@ export class AuthService {
     const cur = this.getCurrentSession();
     if (!cur) return null;
     const session: AuthSession = { ...cur, user: { ...user, lastLogin: cur.user.lastLogin } };
-    memorySession = session;
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    } catch {
-      /* storage blocked: the in-memory copy still works */
-    }
+    persistSession(session);
     return session;
   }
 
@@ -224,10 +324,7 @@ export class AuthService {
     }
 
     current.user.role = newRole;
-    memorySession = current;
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(current));
-    }
+    persistSession(current);
     return { success: true };
   }
 }

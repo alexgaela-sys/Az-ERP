@@ -103,6 +103,9 @@ export const SuppliersView: React.FC = () => {
       alert(res.error || 'خطأ في تسجيل السداد');
       return;
     }
+    if (res.overpaymentWarning) {
+      alert(res.overpaymentWarning);
+    }
 
     setShowPaymentModal(null);
   };

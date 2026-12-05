@@ -298,6 +298,10 @@ export const SalesView: React.FC = () => {
       alert(res.creditWarning);
     }
 
+    if (res.duplicateWarning) {
+      alert(res.duplicateWarning);
+    }
+
     setApplyWithholding(false);
     setShowCreateModal(false);
   };

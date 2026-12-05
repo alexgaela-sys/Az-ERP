@@ -328,6 +328,29 @@ export function checkJournalEntries(db: ERPDatabaseSchema): AnalystCheckResult[]
       });
     }
 
+    // YZ-12 fix: isPeriodOpen() silently treats a date with NO accounting
+    // period defined at all as "open" (so posting was never blocked for it —
+    // kept that way here too, a hard block could stop the whole app cold if
+    // periods aren't pre-created for a future month), but that silence meant
+    // this was completely invisible. Surface it here instead so entries
+    // posted outside any defined period are visible and fixable.
+    const hasMatchingPeriod = db.accountingPeriods.some(p => {
+      const start = new Date(p.startDate);
+      const end = new Date(p.endDate);
+      end.setHours(23, 59, 59, 999);
+      const d = new Date(e.date);
+      return d >= start && d <= end;
+    });
+    if (!hasMatchingPeriod) {
+      results.push({
+        check: 'journal_no_accounting_period',
+        severity: 'warn',
+        facts: { journalEntryId: e.id, date: e.date },
+        text: `القيد ${e.entryNumber} بتاريخ ${e.date} لا توجد له فترة محاسبية معرّفة — يُنصح بإنشاء الفترة المحاسبية المناسبة.`,
+        link: { kind: 'journal_entry', id: e.id },
+      });
+    }
+
     if (!e.isPosted) {
       results.push({
         check: 'journal_not_posted',
@@ -571,6 +594,65 @@ export function checkFxDeviation(_db: ERPDatabaseSchema): AnalystCheckResult[] {
 }
 
 // ---------------------------------------------------------------------------
+// 8) ledger_reconciliation — YZ-22 fix: two dashboard figures used to be
+// computed straight from a subledger/physical count with no comparison at
+// all against their own GL control accounts, so a drift between them (an
+// orphaned invoice, a double-converted currency, a manual journal that
+// bypassed the normal workflow) was invisible. This mirrors the GL-vs-
+// subledger reconciliation already built into CustomersView.tsx (the
+// acc-1105/acc-1106 "R-30" card) but surfaces both findings on the Smart
+// Analyst dashboard card too, and adds the inventory side, which had no
+// reconciliation anywhere before this.
+// ---------------------------------------------------------------------------
+export function checkLedgerReconciliation(db: ERPDatabaseSchema): AnalystCheckResult[] {
+  const results: AnalystCheckResult[] = [];
+  const rate = db.company?.currentUsdExchangeRate || 1;
+
+  // -- Customer receivables: GL (1105 local + 1106 export) vs the customer
+  //    subledger, each customer converted to EGP in their own currency.
+  //    acc-1106's currentBalance is already posted in EGP (journal lines use
+  //    totalAmountEGP), so it must NOT be multiplied by the rate again here.
+  const glLocal = db.accounts.find(a => a.id === 'acc-1105')?.currentBalance || 0;
+  const glExport = db.accounts.find(a => a.id === 'acc-1106')?.currentBalance || 0;
+  const glReceivablesTotal = glLocal + glExport;
+  const subledgerReceivablesTotal = db.customers.reduce((s, c) => {
+    const r = c.currency === 'USD' ? rate : 1;
+    return s + (c.currentBalance || 0) * r;
+  }, 0);
+  const receivablesDiff = Math.abs(glReceivablesTotal - subledgerReceivablesTotal);
+  if (receivablesDiff > 1) {
+    results.push({
+      check: 'ledger_customer_receivables_mismatch',
+      severity: 'warn',
+      facts: { glReceivablesTotal, subledgerReceivablesTotal, diff: receivablesDiff },
+      text: `أرصدة العملاء في دليل الحسابات (1105+1106 = ${EGP(glReceivablesTotal)} ج.م) لا تطابق إجمالي أرصدة كروت العملاء (${EGP(subledgerReceivablesTotal)} ج.م) — فرق ${EGP(receivablesDiff)} ج.م. راجع فواتير بعملاء محذوفين أو قيود يدوية على حساب العملاء.`,
+      link: { kind: 'account', id: 'acc-1105' },
+    });
+  }
+
+  // -- Inventory: GL inventory control accounts (1108 raw/packaging, 1109
+  //    finished-local, 1110 finished-export, 1111 damaged, 1112 scrap) vs the
+  //    physical valuation (every batch's quantity * unitCost).
+  const INVENTORY_ACCOUNT_IDS = ['acc-1108', 'acc-1109', 'acc-1110', 'acc-1111', 'acc-1112'];
+  const glInventoryTotal = db.accounts
+    .filter(a => INVENTORY_ACCOUNT_IDS.includes(a.id))
+    .reduce((s, a) => s + (a.currentBalance || 0), 0);
+  const physicalInventoryTotal = db.batches.reduce((s, b) => s + (b.quantity || 0) * (b.unitCost || 0), 0);
+  const inventoryDiff = Math.abs(glInventoryTotal - physicalInventoryTotal);
+  if (inventoryDiff > 1) {
+    results.push({
+      check: 'ledger_inventory_value_mismatch',
+      severity: 'warn',
+      facts: { glInventoryTotal, physicalInventoryTotal, diff: inventoryDiff },
+      text: `قيمة المخزون في دليل الحسابات (${EGP(glInventoryTotal)} ج.م) لا تطابق تقييم المخزون الفعلي من الأرصدة (${EGP(physicalInventoryTotal)} ج.م) — فرق ${EGP(inventoryDiff)} ج.م. راجع حركات مخزون بقيد يدوي أو تسويات لم تمر بنفس المسار.`,
+      link: { kind: 'account', id: 'acc-1108' },
+    });
+  }
+
+  return results;
+}
+
+// ---------------------------------------------------------------------------
 // Aggregator
 // ---------------------------------------------------------------------------
 const SEVERITY_ORDER: Record<AnalystSeverity, number> = { high: 0, warn: 1, info: 2, limit: 3 };
@@ -592,6 +674,7 @@ export function runAnalystChecks(db: ERPDatabaseSchema): AnalystCheckResult[] {
     ...checkReversedBalances(db),
     ...checkInventoryAndPurchasing(db),
     ...checkFxDeviation(db),
+    ...checkLedgerReconciliation(db),
   ];
   return all.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
 }

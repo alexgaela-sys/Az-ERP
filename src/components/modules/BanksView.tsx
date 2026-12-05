@@ -216,6 +216,9 @@ export const BanksView: React.FC = () => {
       alert(res.error || 'خطأ في تسجيل الحركة المصرفية');
       return;
     }
+    if (res.overdraftWarning) {
+      alert(res.overdraftWarning);
+    }
 
     setShowAddTxModal(false);
     setDescription('');

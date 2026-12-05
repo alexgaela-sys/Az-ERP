@@ -158,6 +158,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
     return sum + (Math.max(0, c.currentBalance || 0) * rate);
   }, 0);
 
+  // YZ-22 fix: this card is built from the customer subledger (correct, and
+  // what "مديونيات مستحقة" should show), but it used to carry no signal at
+  // all when that total drifted from its own GL control accounts (1105 local
+  // + 1106 export — acc-1106 is already posted in EGP, so no second
+  // conversion here). checkLedgerReconciliation in analystChecks.ts runs the
+  // same comparison on every unfiltered (non-max(0,...)) balance for the
+  // Smart Analyst card; this is only the hint shown directly on the tile.
+  const glReceivablesTotal = (db.accounts.find(a => a.id === 'acc-1105')?.currentBalance || 0)
+    + (db.accounts.find(a => a.id === 'acc-1106')?.currentBalance || 0);
+  const receivablesMismatch = Math.abs(glReceivablesTotal - customerReceivables) > 1;
+
   // 8. مستحقات الموردين
   const supplierPayables = db.suppliers.reduce((sum, s) => {
     const rate = s.currency === 'USD' ? db.company.currentUsdExchangeRate : 1;
@@ -166,6 +177,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
 
   // 9. قيمة المخزون
   const inventoryValue = db.batches.reduce((sum, b) => sum + (b.quantity || 0) * (b.unitCost || 0), 0);
+  // YZ-22 fix: same idea for inventory — compare against the GL inventory
+  // control accounts (1108 raw/packaging, 1109 finished-local, 1110
+  // finished-export, 1111 damaged, 1112 scrap).
+  const glInventoryTotal = ['acc-1108', 'acc-1109', 'acc-1110', 'acc-1111', 'acc-1112']
+    .reduce((s, id) => s + (db.accounts.find(a => a.id === id)?.currentBalance || 0), 0);
+  const inventoryMismatch = Math.abs(glInventoryTotal - inventoryValue) > 1;
 
   // 10. العهد القائمة
   const openCustodies = db.representativeCustodies.filter(c => c.status === 'open').length;
@@ -409,7 +426,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
           <KpiTile
             label="أرصدة العملاء"
             value={formatEGP(customerReceivables)}
-            hint="مديونيات مستحقة للشركة"
+            hint={receivablesMismatch ? `⚠ لا تطابق الأستاذ (1105+1106 = ${formatEGP(glReceivablesTotal)})` : 'مديونيات مستحقة للشركة'}
             icon={Users}
             tone="bg-amber-50 text-amber-700"
             barTone="bg-amber-500"
@@ -430,7 +447,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
           <KpiTile
             label="قيمة المخزون"
             value={formatEGP(inventoryValue)}
-            hint="تقييم التشغيلات بالمستودعات"
+            hint={inventoryMismatch ? `⚠ لا تطابق الأستاذ (1108-1112 = ${formatEGP(glInventoryTotal)})` : 'تقييم التشغيلات بالمستودعات'}
             icon={Boxes}
             tone="bg-violet-50 text-violet-600"
             barTone="bg-violet-500"

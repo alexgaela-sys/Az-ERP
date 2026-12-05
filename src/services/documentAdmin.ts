@@ -8,8 +8,8 @@ import { AuthorizationService } from './authorization';
 import { InventoryTransaction } from '../types/erp';
 
 export type CancellableDoc = 'sales_invoice' | 'purchase_invoice' | 'sales_return' | 'purchase_return';
-export interface AdminOptions { userId?: string; userName?: string; reason?: string; }
-export interface AdminResult { success: boolean; error?: string; reversedJournals?: number; }
+export interface AdminOptions { userId?: string; userName?: string; reason?: string; confirmPaymentWarning?: boolean; }
+export interface AdminResult { success: boolean; error?: string; reversedJournals?: number; requiresConfirmation?: boolean; }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -94,6 +94,31 @@ export class DocumentAdminService {
     const txs = this.txsOf([number]);
     const invErr = this.checkInventory(txs);
     if (invErr) return this.fail(invErr);
+
+    // YZ-21 fix: cancelling a sales invoice that already has customer
+    // receipts allocated against it used to go straight through with no
+    // warning at all. Those payments are their OWN documents (their own
+    // journal, never reversed by this cancellation) — only the invoice's
+    // receivable is removed (two lines below, `currentBalance -= totalAmount`),
+    // so the net effect is a CREDIT balance left on the customer's account
+    // for the amount they already paid. That is the correct accounting
+    // outcome, not a bug — but the person cancelling needs to see it coming
+    // and confirm it, not discover it afterward. Decided and worded with the
+    // user in an earlier session.
+    if (kind === 'sales_invoice' && !opts.confirmPaymentWarning) {
+      const receiptsTotal = r2(
+        db.paymentAllocations
+          .filter(a => a.invoiceType === 'sales' && a.invoiceId === doc!.id)
+          .reduce((s, a) => s + a.allocatedAmount, 0)
+      );
+      if (receiptsTotal > 0.009) {
+        return {
+          success: false,
+          requiresConfirmation: true,
+          error: `تأكيد قبل التنفيذ: هذه الفاتورة عليها مقبوضات بقيمة ${receiptsTotal} جنيه. إلغاؤها هيسيب رصيد دائن للعميل بنفس القيمة. هل تكمل الإلغاء؟ [إلغاء/رجوع]`,
+        };
+      }
+    }
 
     // ---- 1) GL: reverse every journal of the document ----
     let reversed = 0;

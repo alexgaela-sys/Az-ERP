@@ -59,6 +59,22 @@ export class AccountingEngine {
       return { valid: false, errorAr: 'القيد المحاسبي يجب أن يحتوي على طرفين على الأقل (مدين ودائن)' };
     }
 
+    // YZ-12 fix: a document dated years in the future (e.g. 2030 or 2035,
+    // tested and found to post without complaint) used to be accepted with
+    // no sanity check at all — almost always a typo (wrong year/century)
+    // rather than a real forward-dated transaction. This single choke point
+    // (every workflow function ultimately posts through here) rejects a
+    // document date more than 2 years past today, while still allowing
+    // ordinary near-term post-dated items (post-dated cheques, etc.).
+    const targetDateForSanity = new Date(entry.date);
+    if (!isNaN(targetDateForSanity.getTime())) {
+      const maxAllowedDate = new Date();
+      maxAllowedDate.setFullYear(maxAllowedDate.getFullYear() + 2);
+      if (targetDateForSanity > maxAllowedDate) {
+        return { valid: false, errorAr: `تاريخ المستند (${entry.date}) بعيد جداً في المستقبل — يُرجى التأكد من صحة السنة قبل الترحيل` };
+      }
+    }
+
     // Verify open period
     const periodCheck = this.isPeriodOpen(entry.date);
     if (!periodCheck.isOpen) {

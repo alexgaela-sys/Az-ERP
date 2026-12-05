@@ -287,6 +287,9 @@ export const PurchasingView: React.FC = () => {
       setFormError(res.error || 'حدث خطأ أثناء حفظ فاتورة المشتريات');
       return;
     }
+    if (res.overdraftWarning) {
+      alert(res.overdraftWarning);
+    }
 
     setShowCreateModal(false);
   };

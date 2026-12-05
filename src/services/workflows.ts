@@ -112,7 +112,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; invoice?: PurchaseInvoice; error?: string } {
+  }): { success: boolean; invoice?: PurchaseInvoice; overdraftWarning?: string; error?: string } {
     // RBAC: creating purchase invoices requires 'create' on purchasing
     const guard = AuthorizationService.enforce('purchasing', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
@@ -125,8 +125,56 @@ export class WorkflowService {
     const warehouse = db.warehouses.find(w => w.id === params.warehouseId);
     if (!warehouse) return { success: false, error: 'المستودع غير صالح' };
 
+    // YZ-14 fix: a purchase invoice with the SAME supplier reference number
+    // as one already recorded for that supplier used to be accepted with no
+    // check at all — unlike a sales invoice number (which the system
+    // generates itself), a supplier's own invoice/reference number should
+    // never legitimately repeat, so this is a hard rejection, not a warning.
+    if (params.reference?.trim()) {
+      const dup = db.purchaseInvoices.find(
+        i => i.supplierId === params.supplierId && i.reference?.trim() === params.reference.trim() && i.status !== 'cancelled'
+      );
+      if (dup) {
+        return { success: false, error: `يوجد بالفعل فاتورة مشتريات (${dup.invoiceNumber}) لنفس المورد بنفس المرجع (${params.reference}) — تأكد أن هذه ليست نفس الفاتورة مُدخلة مرتين` };
+      }
+    }
+
     if (!params.lines || params.lines.length === 0) {
       return { success: false, error: 'يجب إدخال أصناف بالفاتورة' };
+    }
+
+    // YZ-20 fix: two sanity checks that used to be completely missing on a
+    // purchase invoice line: an expiry date before the production date
+    // (nonsensical — stock that is already expired when it's received), and
+    // a warehouse that doesn't match the item's type (e.g. a raw material
+    // landing in the finished-goods warehouse). The item-type/warehouse-type
+    // pairing mirrors the one already established for quality-check routing
+    // (qualityDestinationRouting, above): raw/packaging -> raw_materials,
+    // finished product -> local_finished or export_finished, damaged ->
+    // damaged, scrap/recyclable -> scrap. Non-stock 'service' items carry no
+    // batch/warehouse concept at all, so they are skipped.
+    for (const l of params.lines) {
+      const lineItem = db.items.find(it => it.id === l.itemId);
+      if (!lineItem) {
+        return { success: false, error: `الصنف غير مسجل بالنظام (${l.itemId})` };
+      }
+      if (l.productionDate && l.expiryDate && l.expiryDate < l.productionDate) {
+        return { success: false, error: `تاريخ الصلاحية (${l.expiryDate}) للصنف (${lineItem.nameAr}) قبل تاريخ الإنتاج (${l.productionDate}) — مرفوض` };
+      }
+      if (lineItem.itemType !== 'service') {
+        const expectedTypes: Record<string, string[]> = {
+          raw_material: ['raw_materials'],
+          packaging_material: ['raw_materials'],
+          finished_product: ['local_finished', 'export_finished'],
+          damaged: ['damaged'],
+          scrap: ['scrap'],
+          recyclable: ['raw_materials', 'scrap'],
+        };
+        const allowed = expectedTypes[lineItem.itemType];
+        if (allowed && !allowed.includes(warehouse.type)) {
+          return { success: false, error: `المستودع (${warehouse.nameAr}) غير مناسب لنوع الصنف (${lineItem.nameAr}) — المتوقع مستودع من نوع: ${allowed.join(' أو ')}` };
+        }
+      }
     }
 
     const subtotal = params.lines.reduce((s, l) => s + (l.quantity * l.unitPrice), 0);
@@ -147,6 +195,20 @@ export class WorkflowService {
     let creditAcc = AccountingEngine.getMappedAccountId('supplier_payable', 'acc-2101');
     if (params.paymentMethod === 'cash') creditAcc = AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
     if (params.paymentMethod === 'bank_transfer') creditAcc = AccountingEngine.getMappedAccountId('bank_egp', 'acc-1102');
+
+    // YZ-11 fix: a cash purchase had no check at all against the cash drawer
+    // actually having that much in it — non-blocking warning, same
+    // established pattern as the sales credit-limit check.
+    let overdraftWarning: string | undefined;
+    if (params.paymentMethod === 'cash') {
+      const cashAccObj = db.accounts.find(a => a.id === creditAcc);
+      if (cashAccObj) {
+        const resultingBalance = (cashAccObj.currentBalance || 0) - totalAmountEGP;
+        if (resultingBalance < 0) {
+          overdraftWarning = `تنبيه: رصيد الخزينة سيصبح سالباً (${resultingBalance.toLocaleString('ar-EG')} ج.م) بعد سداد هذه الفاتورة نقداً. تم التنفيذ وفق سياسة النظام.`;
+        }
+      }
+    }
 
     const subtotalEGP = subtotal * (params.currency === 'USD' ? params.exchangeRate : 1);
     const vatEGP = vatAmount * (params.currency === 'USD' ? params.exchangeRate : 1);
@@ -314,7 +376,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, invoice: createdInvoice };
+    return { success: true, invoice: createdInvoice, overdraftWarning };
   }
 
   /**
@@ -357,7 +419,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; invoice?: SalesInvoice; creditWarning?: string; error?: string } {
+  }): { success: boolean; invoice?: SalesInvoice; creditWarning?: string; duplicateWarning?: string; error?: string } {
     // RBAC: creating sales invoices requires 'create' on sales
     const guard = AuthorizationService.enforce('sales', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
@@ -366,6 +428,30 @@ export class WorkflowService {
     const db = erpDb.getSnapshot();
     const customer = db.customers.find(c => c.id === params.customerId);
     if (!customer) return { success: false, error: 'العميل غير مسجل بالنظام' };
+
+    // YZ-14 fix: nothing stopped the exact same order being submitted twice
+    // (two separate auto-numbered invoices, same customer/date/items/prices —
+    // the reported symptom was literally two such invoices back to back).
+    // Non-blocking (a genuine same-day repeat order IS possible), matching
+    // the established credit-limit-warning pattern: same customer, same
+    // date, and an identical set of (item, quantity, price) lines already
+    // posted today.
+    let duplicateWarning: string | undefined;
+    {
+      const sameDayInvoices = db.salesInvoices.filter(
+        i => i.customerId === params.customerId && i.date === params.date && i.status === 'posted'
+      );
+      const normalize = (ls: Array<{ itemId: string; quantity: number; unitPrice: number }>) =>
+        ls.map(l => `${l.itemId}:${l.quantity}:${l.unitPrice}`).sort().join('|');
+      const newKey = normalize(params.lines);
+      const dupInvoice = sameDayInvoices.find(i => {
+        const existingLines = db.salesInvoiceLines.filter(sl => sl.invoiceId === i.id);
+        return normalize(existingLines) === newKey;
+      });
+      if (dupInvoice) {
+        duplicateWarning = `تنبيه: يوجد بالفعل فاتورة (${dupInvoice.invoiceNumber}) لنفس العميل بنفس التاريخ وبنفس الأصناف والكميات والأسعار تماماً — تأكد أن هذا ليس نفس الطلب مُدخل مرتين.`;
+      }
+    }
 
     // F3 service-level validation: the export boundary (currency/warehouse/VAT/revenue
     // account) must never disagree with the customer master type. Retail↔wholesale
@@ -862,7 +948,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, invoice: createdInvoice, creditWarning };
+    return { success: true, invoice: createdInvoice, creditWarning, duplicateWarning };
   }
 
   /**
@@ -897,7 +983,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; payment?: Payment; error?: string } {
+  }): { success: boolean; payment?: Payment; noOpenInvoiceWarning?: string; error?: string } {
     // RBAC: recording customer receipts requires 'create' on customers (AR)
     const guard = AuthorizationService.enforce('customers', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
@@ -906,6 +992,15 @@ export class WorkflowService {
     const db = erpDb.getSnapshot();
     const customer = db.customers.find(c => c.id === params.customerId);
     if (!customer) return { success: false, error: 'العميل غير مسجل' };
+
+    // YZ-11 fix: no check existed for collecting money from a customer who
+    // has NO outstanding debt at all (no open invoice to apply it to) —
+    // non-blocking (a deliberate advance payment is legitimate), matching the
+    // established credit-limit-warning pattern, but no longer silent.
+    let noOpenInvoiceWarning: string | undefined;
+    if ((customer.currentBalance || 0) <= 0.01) {
+      noOpenInvoiceWarning = `تنبيه: لا يوجد رصيد مديونية مفتوح على العميل ${customer.name} حالياً — هذا التحصيل سيُسجَّل كدفعة مقدمة (رصيد دائن للعميل). تأكد أن هذا مقصود.`;
+    }
 
     // F-WH: if a withholding amount is documented, the cash/bank receipt must be
     // AT LEAST the documented withholding; the receivable side still credits the
@@ -1247,7 +1342,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, payment: createdPayment };
+    return { success: true, payment: createdPayment, noOpenInvoiceWarning };
   }
 
   /**
@@ -1269,7 +1364,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; payment?: Payment; error?: string } {
+  }): { success: boolean; payment?: Payment; overpaymentWarning?: string; error?: string } {
     // RBAC: supplier payments require 'create' on suppliers (AP)
     const guard = AuthorizationService.enforce('suppliers', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
@@ -1303,6 +1398,18 @@ export class WorkflowService {
       creditAcc = selectedBank?.glAccountId || 'acc-1102';
     }
     if (params.paymentMethod === 'cheque') creditAcc = 'acc-2102'; // issued cheque
+
+    // YZ-11 fix: no check existed for paying a supplier MORE than what's
+    // actually owed to them. Non-blocking (an intentional prepayment/advance
+    // can be legitimate), matching the established credit-limit-warning
+    // pattern elsewhere, but no longer silent.
+    // Compared in the supplier's OWN currency: currentBalance is tracked in
+    // that currency directly (sup.currentBalance -= params.amount below uses
+    // the raw amount, not amountEGP), same convention as customer balances.
+    let overpaymentWarning: string | undefined;
+    if (params.amount > (supplier.currentBalance || 0) + 0.01) {
+      overpaymentWarning = `تنبيه: المبلغ المدفوع (${params.amount.toLocaleString('ar-EG')} ${params.currency}) أكبر من رصيد مديونية المورد الحالي (${(supplier.currentBalance || 0).toLocaleString('ar-EG')} ${supplier.currency}) — سينتج رصيد دائن (دفعة مقدمة) للمورد. تم التنفيذ وفق سياسة النظام.`;
+    }
 
     const journalLines = [
       {
@@ -1438,7 +1545,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, payment: createdPayment };
+    return { success: true, payment: createdPayment, overpaymentWarning };
   }
 
   /**
@@ -1535,9 +1642,23 @@ export class WorkflowService {
    */
   public static postPayroll(params: { date: string; reference: string; description: string; lines: Array<{ accountId: string; amount: number; description?: string }>; advancesRecovered?: number; userId?: string; userName?: string; isTest?: boolean }):
     { success: boolean; net?: number; error?: string } {
-    const guard = AuthorizationService.enforce('journal_entries', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    const guard = AuthorizationService.enforce('accounting', 'post', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
+
+    // YZ-14 fix: a payroll run with the SAME reference (e.g. the same pay
+    // period) used to be accepted a second time with no check at all — a
+    // payroll reference should never legitimately repeat, so this is a hard
+    // rejection, matching the purchase-invoice duplicate-reference fix above.
+    if (params.reference?.trim()) {
+      const dup = db.journalEntries.find(
+        je => je.sourceDocumentType === 'payroll' && je.reference?.trim() === params.reference.trim() && !je.isReversed
+      );
+      if (dup) {
+        return { success: false, error: `يوجد بالفعل قيد رواتب (${dup.entryNumber}) بنفس المرجع (${params.reference}) — تأكد أن هذا الكشف ليس مُدخل مرتين` };
+      }
+    }
+
     const acc = (id: string) => db.accounts.find(a => a.id === id);
     const r2 = (n: number) => Math.round(n * 100) / 100;
     const byAcc = new Map<string, number>();
@@ -1562,7 +1683,7 @@ export class WorkflowService {
    */
   public static postFamilySupportProvision(params: { year: number; month: number; ratePercent?: number; tuitionAmount?: number; fixedTarget?: number; userId?: string; userName?: string; isTest?: boolean }):
     { success: boolean; profitBefore?: number; target?: number; posted?: number; error?: string } {
-    const guard = AuthorizationService.enforce('journal_entries', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    const guard = AuthorizationService.enforce('accounting', 'post', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const mm = String(params.month).padStart(2, '0');
@@ -3408,7 +3529,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; transaction?: TreasuryTransaction; error?: string } {
+  }): { success: boolean; transaction?: TreasuryTransaction; overdraftWarning?: string; error?: string } {
     const db = erpDb.getSnapshot();
     if (Number(params.amount) <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' };
 
@@ -3423,6 +3544,22 @@ export class WorkflowService {
     const isReceipt = params.type === 'cash_receipt';
     const isTransfer = params.type === 'cash_transfer';
     const amt = Number(params.amount);
+
+    // YZ-11 fix: no check existed for paying/transferring out more cash than
+    // is actually in the drawer — warns (doesn't block, same non-blocking
+    // pattern as the sales credit-limit check) so a real cash shortfall is
+    // never silent.
+    let overdraftWarning: string | undefined;
+    if (!isReceipt) {
+      const sourceAccId = isTransfer ? params.glAccountId : cashAcc;
+      const sourceAcc = db.accounts.find(a => a.id === sourceAccId);
+      if (sourceAcc) {
+        const resultingBalance = (sourceAcc.currentBalance || 0) - amt;
+        if (resultingBalance < 0) {
+          overdraftWarning = `تنبيه: رصيد "${sourceAcc.nameAr}" سيصبح سالباً (${resultingBalance.toLocaleString('ar-EG')} ج.م) بعد هذه الحركة. تم التنفيذ وفق سياسة النظام.`;
+        }
+      }
+    }
 
     // QA-30: the treasury counterparty must come from the appropriate EXISTING
     // source — never invented and never left blank. When the caller did not
@@ -3499,7 +3636,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, transaction: created };
+    return { success: true, transaction: created, overdraftWarning };
   }
 
   /**
@@ -3517,7 +3654,7 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; transaction?: BankTransaction; error?: string } {
+  }): { success: boolean; transaction?: BankTransaction; overdraftWarning?: string; error?: string } {
     const db = erpDb.getSnapshot();
     const bank = db.bankAccounts.find(b => b.id === params.bankAccountId);
     if (!bank) return { success: false, error: 'الحساب البنكي غير موجود' };
@@ -3526,6 +3663,19 @@ export class WorkflowService {
     const counterAcc = db.accounts.find(a => a.id === params.counterGlAccountId);
     if (!counterAcc) return { success: false, error: 'الحساب المقابل غير موجود بدليل الحسابات' };
     if (Number(params.amount) <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' };
+
+    // YZ-11 fix: there was no check at all for withdrawing/transferring more
+    // than the bank actually has — matching the existing, established
+    // non-blocking pattern used for the sales credit-limit check (the
+    // business may have a real overdraft facility, so this warns rather than
+    // blocks, but it no longer stays completely silent).
+    let overdraftWarning: string | undefined;
+    if (params.type === 'withdrawal' || params.type === 'bank_fee' || params.type === 'transfer') {
+      const resultingBalance = bank.currentBalance - Number(params.amount);
+      if (resultingBalance < 0) {
+        overdraftWarning = `تنبيه: رصيد الحساب البنكي "${bank.bankName}" سيصبح سالباً (${resultingBalance.toLocaleString('ar-EG')} ${bank.currency}) بعد هذه الحركة. تم تنفيذ الحركة وفق سياسة النظام.`;
+      }
+    }
 
     const txId = generateErpId('btx');
     const txNumber = nextDocNumber(erpDb.getSnapshot() as unknown as Record<string, unknown>, 'bankTransactions', 'BNK', 5, 'transactionNumber');
@@ -3572,11 +3722,21 @@ export class WorkflowService {
       };
       draft.bankTransactions.push(created);
 
-      // Update bank book balance
+      // Update bank book balance.
+      // Bug found while working on YZ-11 (not one of the named 34 items, but
+      // severe enough to fix immediately rather than leave): a 'transfer'
+      // used to INCREASE the SOURCE bank's own currentBalance here, treating
+      // it exactly like a deposit, while the target bank was ALSO increased
+      // a few lines below — so every bank-to-bank transfer fabricated a
+      // duplicate of the transferred amount out of nothing in the bank
+      // sub-ledger specifically. The GL journal lines above were always
+      // correct (debit target / credit source); only this separate
+      // bankAccounts[].currentBalance tracker had the bug. A transfer must
+      // decrease the source, same as a withdrawal.
       const b = draft.bankAccounts.find(x => x.id === params.bankAccountId);
       if (b) {
-        if (params.type === 'deposit' || params.type === 'transfer') b.currentBalance += amt;
-        else b.currentBalance -= amt;
+        if (params.type === 'deposit') b.currentBalance += amt;
+        else b.currentBalance -= amt; // withdrawal, bank_fee, or transfer (source side)
       }
       if (params.type === 'transfer' && params.targetBankAccountId) {
         const tb = draft.bankAccounts.find(x => x.id === params.targetBankAccountId);
@@ -3595,7 +3755,7 @@ export class WorkflowService {
       });
     });
 
-    return { success: true, transaction: created };
+    return { success: true, transaction: created, overdraftWarning };
   }
 
   /**

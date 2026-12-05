@@ -97,6 +97,9 @@ export const TreasuryView: React.FC = () => {
       alert(res.error || 'خطأ في تسجيل حركة الخزينة');
       return;
     }
+    if (res.overdraftWarning) {
+      alert(res.overdraftWarning);
+    }
 
     setShowAddModal(false);
     setDescription('');
