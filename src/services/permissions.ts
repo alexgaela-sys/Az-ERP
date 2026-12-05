@@ -95,8 +95,13 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
     prices: VIEW_ONLY,
     dashboard: VIEW_ONLY, items: VIEW_ONLY, inventory: VIEW_EXPORT,
     sales: NO_POST, purchasing: NO_POST, customers: NO_POST, suppliers: NO_POST,
-    treasury: NO_POST, banks: NO_POST, cheques: NO_POST, expenses: NO_POST,
-    accounting: NO_POST, reports: VIEW_EXPORT,
+    treasury: NO_POST, banks: NO_POST, cheques: NO_POST,
+    // YZ-43 (بند 16): a regular accountant must be able to post payroll and the
+    // journals that go with it. The role had no 'post' anywhere, so the one
+    // person whose job is bookkeeping could not post a payroll run at all —
+    // only the Super Admin and the Chief Accountant could.
+    expenses: [...NO_POST, 'post'],
+    accounting: [...NO_POST, 'post'], reports: VIEW_EXPORT,
   },
   'Cost Accountant': {
     prices: VIEW_ONLY,
@@ -136,6 +141,10 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
     prices: VIEW_ONLY,
     dashboard: VIEW_ONLY, treasury: ALL_ACTIONS, banks: ALL_ACTIONS,
     cheques: ALL_ACTIONS, expenses: NO_POST, accounting: VIEW_ONLY, reports: VIEW_EXPORT,
+    // YZ-44 (بند 14): a treasury accountant receives from customers and pays
+    // suppliers — without these two modules every receipt/payment document was
+    // refused for lack of a permission that has nothing to do with the money.
+    customers: NO_POST, suppliers: NO_POST,
   },
   'Viewer': {
     prices: VIEW_ONLY,

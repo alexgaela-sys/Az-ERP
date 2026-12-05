@@ -522,6 +522,10 @@ export class InventoryEngine {
      *  leaving it mixed into real stock forever. */
     isTest?: boolean
   ): { success: boolean; error?: string; outTransaction?: InventoryTransaction; inTransaction?: InventoryTransaction; actualCost?: number } {
+    // YZ-45 (بند 15): a warehouse transfer moves stock between warehouses with no
+    // guard of its own. Requires inventory:edit.
+    const guard = AuthorizationService.enforce('inventory', 'edit', { isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     if (sourceWarehouseId === targetWarehouseId) {
       return { success: false, error: 'لا يمكن التحويل لنفس المستودع' };
     }

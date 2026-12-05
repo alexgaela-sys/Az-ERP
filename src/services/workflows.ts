@@ -2023,8 +2023,12 @@ export class WorkflowService {
     destination: 'saleable' | 'raw_materials' | 'damaged' | 'scrap' | 'recycling';
     reason?: string;
     notes?: string;
+    userId?: string;
+    userName?: string;
     isTest?: boolean;
   }): { success: boolean; inspection?: QualityInspection; error?: string } {
+    const guard = AuthorizationService.enforce('quality', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const item = db.items.find(i => i.id === params.itemId);
     if (!item) return { success: false, error: 'الصنف غير معرف' };
@@ -2652,6 +2656,8 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; purchaseReturn?: PurchaseReturn; error?: string } {
+    const guard = AuthorizationService.enforce('purchasing', 'approve', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const supplier = db.suppliers.find(s => s.id === params.supplierId);
     if (!supplier) return { success: false, error: 'المورد غير مسجل بالنظام' };
@@ -3107,6 +3113,8 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; count?: InventoryCount; error?: string } {
+    const guard = AuthorizationService.enforce('inventory', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const warehouse = db.warehouses.find(w => w.id === params.warehouseId);
     if (!warehouse) return { success: false, error: 'المستودع غير موجود' };
@@ -3620,6 +3628,8 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; transaction?: TreasuryTransaction; overdraftWarning?: string; error?: string } {
+    const guard = AuthorizationService.enforce('treasury', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     if (Number(params.amount) <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' };
 
@@ -3745,6 +3755,8 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; transaction?: BankTransaction; overdraftWarning?: string; error?: string } {
+    const guard = AuthorizationService.enforce('banks', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const bank = db.bankAccounts.find(b => b.id === params.bankAccountId);
     if (!bank) return { success: false, error: 'الحساب البنكي غير موجود' };
@@ -4809,6 +4821,8 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; expense?: Expense; error?: string } {
+    const guard = AuthorizationService.enforce('expenses', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+    if (!guard.allowed) return { success: false, error: guard.error };
     const db = erpDb.getSnapshot();
     const glAcc = db.accounts.find(a => a.id === params.glAccountId);
     if (!glAcc) return { success: false, error: 'حساب المصروف غير موجود بدليل الحسابات' };

@@ -143,13 +143,28 @@ export class AccountingEngine {
     userName: string = 'مدير النظام',
     isTest?: boolean
   ): { success: boolean; entry?: JournalEntry; error?: string } {
-    // RBAC: posting journals requires the 'post' action on the accounting module
-    const guard = AuthorizationService.enforce('accounting', 'post', { userId, userName, isTest } as GuardOptions);
-    if (!guard.allowed) {
-      return { success: false, error: guard.error };
+    // YZ-42 (بند 14): a journal that BELONGS to a document (sales invoice,
+    // purchase invoice, payment, cheque, production close, custody movement…)
+    // is posted as part of that document's own action, and that action is
+    // already gated by its module permission (sales:create, purchasing:create,
+    // treasury:create…). Requiring accounting:post on top of it meant a Sales /
+    // Purchasing / Treasury user could not create their own document at all —
+    // the document was refused because its journal was. Manual journals, which
+    // have no document behind them, still require accounting:post.
+    const MANUAL_JOURNAL_TYPES = ['manual_journal', 'manual', 'opening_balance', ''];
+    const isDocumentJournal = !!entryData.sourceDocumentType
+      && !MANUAL_JOURNAL_TYPES.includes(entryData.sourceDocumentType);
+    if (!isDocumentJournal) {
+      const guard = AuthorizationService.enforce('accounting', 'post', { userId, userName, isTest } as GuardOptions);
+      if (!guard.allowed) {
+        return { success: false, error: guard.error };
+      }
+      userId = guard.userId;
+      userName = guard.userName || userName;
+    } else {
+      userId = userId || AuthorizationService.SYSTEM_USER_ID;
+      userName = userName || 'System Runner';
     }
-    userId = guard.userId;
-    userName = guard.userName || userName;
 
     const validation = this.validateJournalEntry(entryData);
     if (!validation.valid) {
@@ -229,13 +244,19 @@ export class AccountingEngine {
      */
     opts: { allowDocumentOwned?: boolean } = {},
   ): { success: boolean; reversalEntry?: JournalEntry; error?: string } {
-    // RBAC: reversing (cancelling) journals requires the 'cancel' action
-    const guard = AuthorizationService.enforce('accounting', 'cancel', { userId, userName } as GuardOptions);
-    if (!guard.allowed) {
-      return { success: false, error: guard.error };
+    // YZ-42 (بند 14): internal document-cancel paths (documentAdmin, scrap sale)
+    // already enforced that document module's own 'cancel' permission before
+    // getting here. Requiring accounting:cancel on top of it blocked a Sales
+    // Manager from cancelling their own invoice. Reversing from the ledger
+    // screen still requires accounting:cancel.
+    if (!opts.allowDocumentOwned) {
+      const guard = AuthorizationService.enforce('accounting', 'cancel', { userId, userName } as GuardOptions);
+      if (!guard.allowed) {
+        return { success: false, error: guard.error };
+      }
+      userId = guard.userId;
+      userName = guard.userName || userName;
     }
-    userId = guard.userId;
-    userName = guard.userName || userName;
 
     const db = erpDb.getSnapshot();
     const original = db.journalEntries.find(j => j.id === originalEntryId);
