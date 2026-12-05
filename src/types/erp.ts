@@ -465,6 +465,11 @@ export interface SalesInvoice {
   journalEntryId?: string;
   notes?: string;
   exportShipmentId?: string;
+  /** YZ-49 (بند 10): set on the OLD invoice when a Super Admin edits it in place —
+   *  it points at the replacement invoice that now carries the corrected values. */
+  revisedIntoInvoiceId?: string;
+  /** YZ-49 (بند 10): set on the REPLACEMENT invoice, pointing back at the one it replaced. */
+  replacesInvoiceId?: string;
   /** Invoice-level tax treatment. Absent = legacy/current behavior (line rates govern). */
   taxTreatment?: 'taxable' | 'exempt';
   /**
@@ -597,6 +602,10 @@ export interface PurchaseInvoice {
   journalEntryId?: string;
   notes?: string;
   isTest?: boolean;
+  /** YZ-49 (بند 10): set on the OLD purchase invoice when it was edited in place. */
+  revisedIntoInvoiceId?: string;
+  /** YZ-49 (بند 10): set on the replacement purchase invoice. */
+  replacesInvoiceId?: string;
 }
 
 export interface PurchaseInvoiceLine {

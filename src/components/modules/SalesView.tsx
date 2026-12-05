@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { CancelDocButton } from '../CancelDocButton';
+import { CancelDocButton, isSuperAdminSession } from '../CancelDocButton';
+import { DocumentAdminService } from '../../services/documentAdmin';
 import { 
   Plus, Search, ShoppingCart, AlertTriangle, 
   CheckCircle2, FileText, ArrowRight, Printer, Tag
@@ -22,6 +23,8 @@ export const SalesView: React.FC = () => {
   const sessionRole = AuthService.getCurrentSession()?.user.role || 'Viewer';
   const canCreateSales = PermissionService.canCreate(sessionRole, 'sales');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  // YZ-49 (بند 10): when set, the form edits this posted invoice instead of creating one.
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   // R-21 — channel & currency filters. The local and export channels settle in
   // different currencies (EGP vs USD) and post to different revenue/receivable
@@ -221,6 +224,7 @@ export const SalesView: React.FC = () => {
   };
 
   const handleOpenCreate = () => {
+    setEditingInvoiceId(null);
     let defaultChannel: SalesChannel = 'wholesale';
     if (customers.length > 0) {
       setCustomerId(customers[0].id);
@@ -251,6 +255,36 @@ export const SalesView: React.FC = () => {
     setShowCreateModal(true);
   };
 
+  // YZ-49 (بند 10): load a posted invoice into the form for correction.
+  const handleOpenEdit = (inv: any) => {
+    const invLines = db.salesInvoiceLines.filter((l: any) => l.invoiceId === inv.id);
+    setEditingInvoiceId(inv.id);
+    setCustomerId(inv.customerId);
+    setChannel(inv.channel);
+    setWarehouseId(inv.warehouseId);
+    setStockSource(inv.stockSource === 'rep_custody' ? 'rep_custody' : 'warehouse');
+    setCustodyId(inv.custodyId || '');
+    setRepId(inv.repId || '');
+    setPaymentMethod(inv.paymentMethod);
+    setCurrency(inv.currency);
+    setExchangeRate(inv.exchangeRate);
+    setDate(inv.date);
+    setNotes(inv.notes || '');
+    setTaxTreatment(inv.taxTreatment === 'exempt' ? 'exempt' : 'taxable');
+    setApplyWithholding(!!inv.withholdingEnabled);
+    setLines(invLines.map((l: any) => ({
+      itemId: l.itemId,
+      quantity: l.quantity,
+      freeQuantity: l.freeQuantity || 0,
+      unitPrice: l.unitPrice,
+      vatRate: l.vatRate,
+      priceOverridden: true,
+    })));
+    setFormError(null);
+    setCreditAlert(null);
+    setShowCreateModal(true);
+  };
+
   const handleSaveInvoice = () => {
     setFormError(null);
     setCreditAlert(null);
@@ -264,7 +298,7 @@ export const SalesView: React.FC = () => {
       return;
     }
 
-    const res = WorkflowService.createSalesInvoice({
+    const payload = {
       customerId,
       channel,
       warehouseId,
@@ -285,6 +319,27 @@ export const SalesView: React.FC = () => {
         unitPrice: Number(l.unitPrice),
         vatRate: Number(l.vatRate),
       })),
+    };
+
+    // YZ-49 (بند 10): correction of a posted invoice — the original is reversed and a
+    // replacement is posted, both linked in the audit trail.
+    if (editingInvoiceId) {
+      const edit = DocumentAdminService.editSalesInvoice(editingInvoiceId, payload as any, {
+        userId: 'usr-admin', userName: 'المشرف العام', reason: 'تعديل فاتورة من شاشة المبيعات',
+      });
+      if (!edit.success) {
+        setFormError(edit.error || 'فشل تعديل الفاتورة');
+        return;
+      }
+      alert(`تم التعديل. الفاتورة المصححة رقم ${edit.newInvoiceNumber} — الأصل بقى ملغي ومربوط بيها في سجل العمليات.`);
+      setEditingInvoiceId(null);
+      setApplyWithholding(false);
+      setShowCreateModal(false);
+      return;
+    }
+
+    const res = WorkflowService.createSalesInvoice({
+      ...payload,
       userId: 'usr-admin',
       userName: 'مدير المبيعات',
     });
@@ -509,6 +564,15 @@ export const SalesView: React.FC = () => {
                         >
                           عرض
                         </button>
+                        {isSuperAdminSession() && inv.status === 'posted' && (
+                          <button
+                            onClick={() => handleOpenEdit(inv)}
+                            className="px-2.5 py-1 mr-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold border border-amber-200"
+                            title="عكس الفاتورة وإصدار نسخة مصححة مرتبطة بها"
+                          >
+                            تعديل
+                          </button>
+                        )}
                         <span className="mr-1"><CancelDocButton kind="sales_invoice" id={inv.id} number={inv.invoiceNumber} status={inv.status} /></span>
                       </td>
                     </tr>
@@ -529,7 +593,7 @@ export const SalesView: React.FC = () => {
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5 text-amber-400" />
-                <h3 className="font-bold text-sm">إصدار فاتورة مبيعات جديدة</h3>
+                <h3 className="font-bold text-sm">{editingInvoiceId ? 'تعديل فاتورة مبيعات مرحّلة (المشرف العام)' : 'إصدار فاتورة مبيعات جديدة'}</h3>
               </div>
               <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">✕</button>
             </div>
@@ -880,7 +944,7 @@ export const SalesView: React.FC = () => {
                 onClick={handleSaveInvoice}
                 className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow-md"
               >
-                حفظ وترحيل الفاتورة بالدفاتر
+                {editingInvoiceId ? 'حفظ التعديل (عكس الأصل + إصدار مصححة)' : 'حفظ وترحيل الفاتورة بالدفاتر'}
               </button>
             </div>
           </div>
