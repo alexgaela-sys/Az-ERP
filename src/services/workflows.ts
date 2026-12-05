@@ -2886,10 +2886,21 @@ export class WorkflowService {
     userName?: string;
     isTest?: boolean;
   }): { success: boolean; scrapSale?: ScrapSaleDocument; error?: string } {
-    const guard = AuthorizationService.enforce('sales', 'create', {
+    // YZ-52 (بند 18): قرار المستخدم — بيع السكراب متاح لأمين المخزن كمان، لأنه
+    // مستند صرف/إتلاف بضاعة مش بيع تجاري. الحارس بيقبل sales:create (المبيعات)
+    // أو inventory:approve (أمين المخزن) بدل ما ندي أمين المخزن sales:create
+    // اللي كانت هتفتح له إصدار فواتير بيع كاملة.
+    const salesGuard = AuthorizationService.enforce('sales', 'create', {
       userId: params.userId, userName: params.userName, isTest: params.isTest,
     });
-    if (!guard.allowed) return { success: false, error: guard.error };
+    let guard = salesGuard;
+    if (!salesGuard.allowed) {
+      const invGuard = AuthorizationService.enforce('inventory', 'approve', {
+        userId: params.userId, userName: params.userName, isTest: params.isTest,
+      });
+      if (!invGuard.allowed) return { success: false, error: salesGuard.error };
+      guard = invGuard;
+    }
 
     const db = erpDb.getSnapshot();
     const item = db.items.find(i => i.id === params.itemId);

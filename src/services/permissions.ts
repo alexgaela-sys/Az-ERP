@@ -112,6 +112,11 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
   'Warehouse Manager': {
     dashboard: VIEW_ONLY, items: [...NO_POST, 'approve'], inventory: ALL_ACTIONS,
     manufacturing: NO_POST, quality: NO_POST, reports: VIEW_EXPORT,
+    // YZ-52 (بند 18): قرار المستخدم — أمين المخزن يفتح مرتجع المشتريات. الصلاحية
+    // 'approve' بس (اعتماد المرتجع وخروج البضاعة من المخزن)، مش 'create':
+    // مش من شغله يعمل فاتورة شراء. بيع السكراب مفتوح من حراس الخدمة نفسها
+    // (inventory:approve) بدل sales:create.
+    purchasing: [...NO_POST, 'approve'],
   },
   'Warehouse Employee': {
     dashboard: VIEW_ONLY, items: VIEW_ONLY, inventory: NO_POST, quality: VIEW_ONLY,

@@ -48,6 +48,10 @@ region: (الأقرب لموقع العميل، أو نفس region المستخ�
 2. `supabase/cloud-store/003_platform_addons.sql` — تحصين أمني + جداول
    الترخيص (`app_licenses`/`app_license_devices`) + النسخ الاحتياطي
    التلقائي اليومي (`pg_cron` + `app_backups`).
+3. `supabase/cloud-store/005_price_redaction.sql` — حجب أسعار التكلفة عن دور
+   أمين المخزن (`warehouse`) في قراءة البيانات من السيرفر (`erp_load_page` /
+   `erp_changes_since`). من غيره أي مستخدم بالمتصفح يقدر يقرأ التكاليف من
+   الشبكة مهما كانت الشاشة مخبية.
 
 > ملحوظة: لو احتجت لاحقًا معرفة محتوى أي migration سابق مباشرة من قاعدة
 > بيانات حية (مش من الريبو)، الجدول `supabase_migrations.schema_migrations`
