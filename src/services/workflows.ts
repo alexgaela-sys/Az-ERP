@@ -4707,6 +4707,12 @@ export class WorkflowService {
     if (!db.costCenters.find(cc => cc.id === params.costCenterId)) return { success: false, error: 'مركز التكلفة غير موجود' };
     if (params.salesRepId && !db.salesReps.find(r => r.id === params.salesRepId)) return { success: false, error: 'المندوب غير مسجل' };
     if (Number(params.amount) <= 0) return { success: false, error: 'مبلغ المصروف يجب أن يكون أكبر من صفر' };
+    // YZ-24 fix: a VAT amount bigger than the expense itself used to be
+    // accepted with no check at all — VAT in Egypt tops out at 14%, so a tax
+    // amount exceeding the expense amount is always a data-entry mistake.
+    if (Number(params.vatAmount) > Number(params.amount)) {
+      return { success: false, error: 'قيمة الضريبة أكبر من مبلغ المصروف نفسه — راجع الإدخال' };
+    }
 
     const expenseId = generateErpId('exp');
     const expenseNumber = nextDocNumber(erpDb.getSnapshot() as unknown as Record<string, unknown>, 'expenses', 'EXP', 5, 'expenseNumber');

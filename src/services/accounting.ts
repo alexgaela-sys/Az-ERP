@@ -87,6 +87,13 @@ export class AccountingEngine {
 
     let totalDebit = 0;
     let totalCredit = 0;
+    // YZ-24 fix: a journal entry with the SAME account on both sides (e.g. a
+    // manual entry debiting and crediting account 1101) used to be accepted
+    // with no check at all — it is always meaningless for that account (its
+    // balance nets to zero regardless of the amounts), so it is rejected
+    // regardless of which amounts were entered.
+    const debitedAccounts = new Set<string>();
+    const creditedAccounts = new Set<string>();
 
     for (let i = 0; i < entry.lines.length; i++) {
       const line = entry.lines[i];
@@ -111,8 +118,18 @@ export class AccountingEngine {
         return { valid: false, errorAr: `يجب تحديد مبلغ مدين أو دائن للسطر رقم ${i + 1}` };
       }
 
+      if (debit > 0) debitedAccounts.add(line.accountId);
+      if (credit > 0) creditedAccounts.add(line.accountId);
+
       totalDebit += debit;
       totalCredit += credit;
+    }
+
+    for (const accId of debitedAccounts) {
+      if (creditedAccounts.has(accId)) {
+        const acc = accountsMap.get(accId);
+        return { valid: false, errorAr: `القيد مرفوض: نفس الحساب (${acc?.code || accId} - ${acc?.nameAr || ''}) موجود في طرفي القيد (مدين ودائن) — هذا لا يغيّر رصيده ولا معنى له محاسبيًا` };
+      }
     }
 
     const difference = Math.abs(totalDebit - totalCredit);
