@@ -210,7 +210,16 @@ export class AccountingEngine {
     originalEntryId: string, 
     reason: string, 
     userId: string = 'usr-admin',
-    userName: string = 'مدير النظام'
+    userName: string = 'مدير النظام',
+    /**
+     * YZ-open-items #4: internal document-cancel paths (documentAdmin, scrap
+     * sale cancel) legitimately reverse the journals they own. A user picking
+     * the same entry in the ledger screen must NOT be able to: reversing a
+     * document-owned journal leaves stock and the party's subledger balance
+     * un-synchronised (the document itself is still posted). Only those
+     * internal callers pass `true`.
+     */
+    opts: { allowDocumentOwned?: boolean } = {},
   ): { success: boolean; reversalEntry?: JournalEntry; error?: string } {
     // RBAC: reversing (cancelling) journals requires the 'cancel' action
     const guard = AuthorizationService.enforce('accounting', 'cancel', { userId, userName } as GuardOptions);
@@ -239,6 +248,27 @@ export class AccountingEngine {
       return {
         success: false,
         error: `هذا القيد عكسي للقيد ${original.reference || original.entryNumber} ولا يجوز عكس القيد العكسي مرة أخرى؛ يتم التصحيح بقيد تسوية مستقل`,
+      };
+    }
+
+    // YZ-open-items #4: a journal that belongs to a DOCUMENT must be cancelled
+    // through that document, never reversed on its own from the ledger. The
+    // reversal alone rebalances the GL while the document keeps its stock
+    // movement and its effect on the customer/supplier card, so the subledger
+    // and the GL drift apart silently. Manual journals (and legacy entries with
+    // no source) stay fully reversible from the ledger.
+    const DOCUMENT_OWNED_SOURCES = new Set([
+      'purchase_invoice', 'sales_invoice', 'sales_return', 'sales_return_cogs',
+      'purchase_return', 'supplier_payment', 'supplier_adjustment',
+      'treasury_transaction', 'scrap_sale', 'scrap_sale_cost',
+      'production_conversion_cost', 'quality_inspection_routing',
+      'rep_custody_load', 'rep_custody_sale', 'rep_custody_sale_cogs',
+      'rep_custody_settlement', 'rep_custody_shortage', 'withholding_adjustment',
+    ]);
+    if (!opts.allowDocumentOwned && DOCUMENT_OWNED_SOURCES.has(String(original.sourceDocumentType || ''))) {
+      return {
+        success: false,
+        error: `هذا القيد تابع لمستند (${original.sourceDocumentType}) ولا يجوز عكسه من دفتر القيود — العكس لوحده بيسيب المخزون أو رصيد الطرف غير متزامن مع الأستاذ. ألغِ المستند نفسه من شاشته وسيتولى عكس كل قيوده.`,
       };
     }
 
