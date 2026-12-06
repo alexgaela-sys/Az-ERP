@@ -101,6 +101,10 @@ export const TreasuryView: React.FC = () => {
       totalDebit: gl.totalDebit,
       totalCredit: gl.totalCredit,
       closingBalance: gl.closingBalance,
+      // YZ-62 fix: the chart has no cash box in this currency — say so instead
+      // of showing another box's movements and a false difference.
+      accountMissing: gl.accountMissing === true,
+      error: gl.error,
     };
   }, [fromDate, toDate, typeFilter, db, treasuryCurrency]);
 
@@ -272,7 +276,12 @@ export const TreasuryView: React.FC = () => {
       <div className="flex items-center justify-between p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs">
         <div className="flex items-center gap-2 text-xs">
           <span className="font-bold text-slate-700">مطابقة رصيد الخزينة الدفتري:</span>
-          {reconciliation.isMatched ? (
+          {treasuryLedgerData.accountMissing ? (
+            <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-300 font-bold flex items-center gap-1">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <span>{treasuryLedgerData.error || `مفيش خزينة ${treasuryCurrency === 'USD' ? 'دولار' : 'جنيه'} في دليل الحسابات`}</span>
+            </span>
+          ) : reconciliation.isMatched ? (
             <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               <span>مطابق تماماً لحساب الأستاذ العام (GL {treasuryCurrency === 'USD' ? '1117' : '1101'})</span>

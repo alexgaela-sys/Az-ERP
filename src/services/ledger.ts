@@ -519,6 +519,10 @@ export interface TreasuryLedger {
   cashAccountId: string;
   /** YZ-62 — which cash box this ledger belongs to. */
   currency: 'EGP' | 'USD';
+  /** YZ-62 — true when the chart has no cash box in this currency (no silent EGP fallback). */
+  accountMissing?: boolean;
+  /** Why the ledger is empty, when it is. */
+  error?: string;
   openingBalance: number;
   rows: TreasuryRow[];
   totalDebit: number;
@@ -632,8 +636,26 @@ export class TreasuryLedgerService {
   }): TreasuryLedger {
     const db = erpDb.getSnapshot();
     const ledgerCurrency: 'EGP' | 'USD' = params.currency === 'USD' ? 'USD' : 'EGP';
-    const cashAcc = AccountingEngine.cashAccountForCurrency(ledgerCurrency).accountId
-      || AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
+    // YZ-62 fix: NO silent fallback to the EGP box. A USD ledger that quietly
+    // read 1101 showed EGP movements under a USD heading and produced a false
+    // "difference" banner on a live company whose chart had no 1117 yet.
+    const route = AccountingEngine.cashAccountForCurrency(ledgerCurrency);
+    if (!route.accountId) {
+      return {
+        cashAccountId: '',
+        currency: ledgerCurrency,
+        accountMissing: true,
+        error: route.error,
+        openingBalance: 0,
+        rows: [],
+        totalDebit: 0,
+        totalCredit: 0,
+        closingBalance: 0,
+        glBalance: 0,
+        glDiff: 0,
+      };
+    }
+    const cashAcc = route.accountId;
     const fromDate = params.fromDate || '0000-01-01';
     const toDate = params.toDate || '9999-12-31';
     const typeFilter = params.typeFilter || 'all';
