@@ -1402,16 +1402,24 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
   // paths converge on identical master data, with one single source of truth
   // (the migrations) instead of names duplicated across the seed and the
   // migration — which is what let the two drift apart.
-  // applyMasterDataMigration and applyFullChartMigration are both specific to one
-  // real business (the snack-chip product/BOM catalog, and named loan/partner
-  // accounts) — they only run for the explicit demo path, and only there, in
-  // their original position in the chain (applyUomMigration depends on the
-  // finished-product items applyMasterDataMigration adds). The other three are
-  // generic bookkeeping scaffolding (custody/CIP/loan account shells, withholding
-  // tax account, unit-of-measure normalization) and run for every company.
+  // applyMasterDataMigration (the snack-chip product/BOM catalog) and the named
+  // loan/partner accounts inside applyFullChartMigration are specific to one
+  // real business — they only run for the explicit demo path, in their original
+  // position in the chain (applyUomMigration depends on the finished-product
+  // items applyMasterDataMigration adds). Everything else is generic
+  // bookkeeping scaffolding that EVERY company needs and therefore runs for
+  // every company.
+  //
+  // BUG-2 of the 2026-12-06 live test report: a new company used to be created
+  // WITHOUT the generic part of the chart, so posting payroll failed outright
+  // ("acc-5110: الحساب غير موجود بدليل الحسابات") and every other posting that
+  // targets a full-chart account (depreciation 6110, provisions 2107/2108,
+  // production labour 5110/5111, accrued payroll 2109, sales/admin salaries
+  // 6118-6122) would fail the same way. The generic accounts are now part of a
+  // fresh company; only the business-specific ones stay demo-only.
   const afterMasterData = includeDemo ? applyMasterDataMigration(fresh) : fresh;
   const afterGenericMigrations = applyEmployeeCipLoanAccountsMigration(applyWithholdingAccountMigration(applyUomMigration(afterMasterData)));
-  return includeDemo ? applyFullChartMigration(afterGenericMigrations) : afterGenericMigrations;
+  return applyFullChartMigration(afterGenericMigrations, { includeBusinessSpecific: includeDemo });
 }
 
 /**
@@ -1445,7 +1453,10 @@ export function applyEmployeeCipLoanAccountsMigration(db: ERPDatabaseSchema): ER
  * depreciation / loan-interest / social-support / tuition / R&D / production-labour accounts,
  * partner loan, provisions, partners' current account and export customer advances.
  */
-export function applyFullChartMigration(db: ERPDatabaseSchema): ERPDatabaseSchema {
+export function applyFullChartMigration(
+  db: ERPDatabaseSchema,
+  options?: { includeBusinessSpecific?: boolean }
+): ERPDatabaseSchema {
   const accounts = Array.isArray(db.accounts) ? db.accounts : [];
   const add = (a: Account) => { if (!accounts.some(x => x.id === a.id)) accounts.push(a); };
   const A = (code: string, nameAr: string, nameEn: string, category: Account['category'], parentId: string, level = 3): Account =>
@@ -1459,9 +1470,10 @@ export function applyFullChartMigration(db: ERPDatabaseSchema): ERPDatabaseSchem
   add(A('1215', 'تجهيز المصنع وصالة الإنتاج', 'Factory Fit-out', 'Assets', 'acc-12'));
   add(A('1216', 'أجهزة تكييف', 'Air Conditioners', 'Assets', 'acc-12'));
   add(A('1299', 'مجمع إهلاك الأصول الثابتة', 'Accumulated Depreciation', 'Assets', 'acc-12'));
-  add(A('2106', 'دفعات مقدمة من عملاء التصدير', 'Export Customer Advances', 'Liabilities', 'acc-21'));
-  add(A('2107', 'مخصص الدعم الاجتماعي', 'Social Support Provision', 'Liabilities', 'acc-21'));
-  add(A('2108', 'مخصص الرسوم الدراسية', 'Tuition Fees Provision', 'Liabilities', 'acc-21'));
+  // ---- accounts specific to the demo business (partner loan, its CIP items and
+  // its bank loans, partners' current account). A new real company must NOT be
+  // seeded with another business's named accounts, so these stay demo-only.
+  if (options?.includeBusinessSpecific) {
   add({ id: 'acc-22', code: '22', nameAr: 'الالتزامات طويلة الأجل', nameEn: 'Long-term Liabilities', category: 'Liabilities', isHeader: true, parentId: 'acc-2', level: 2, currentBalance: 0 });
   add(A('2201', 'قرض أ/ أحمد نور (تمويل المصنع)', 'Partner Loan - Ahmed Nour', 'Liabilities', 'acc-22'));
   add(A('1202', 'أعمال تحت التنفيذ - أسانسير البضائع', 'CIP - Goods Elevator', 'Assets', 'acc-12'));
@@ -1471,6 +1483,7 @@ export function applyFullChartMigration(db: ERPDatabaseSchema): ERPDatabaseSchem
   add(A('2203', 'قرض السيارة - المصرف المتحد', 'Car Loan - United Bank', 'Liabilities', 'acc-22'));
   add(A('2204', 'فوائد قرض السيارة المؤجلة (مقابل)', 'Deferred Car Loan Interest (contra)', 'Liabilities', 'acc-22'));
   add(A('3104', 'جاري الشركاء', "Partners' Current Account", 'Equity', 'acc-3', 2));
+  }
   add(A('5110', 'أجور عمال الإنتاج', 'Direct Production Labour', 'COGS', 'acc-5', 2));
   add(A('6110', 'مصروف إهلاك الأصول الثابتة', 'Depreciation Expense', 'Operating Expenses', 'acc-6', 2));
   add(A('6111', 'فوائد القروض والأقساط', 'Loan Interest', 'Operating Expenses', 'acc-6', 2));
@@ -1858,7 +1871,13 @@ export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
     users: loadedUsers,
   };
 
-  const migrated = applyFullChartMigration(applyEmployeeCipLoanAccountsMigration(applyWithholdingAccountMigration(applyUomMigration(applyMasterDataMigration(merged)))));
+  // Generic chart accounts for every stored database (idempotent, additive); the
+  // demo business's named loan/partner accounts are never injected into a real
+  // company's chart on load.
+  const migrated = applyFullChartMigration(
+    applyEmployeeCipLoanAccountsMigration(applyWithholdingAccountMigration(applyUomMigration(applyMasterDataMigration(merged)))),
+    { includeBusinessSpecific: false }
+  );
   return migrated;
 }
 
