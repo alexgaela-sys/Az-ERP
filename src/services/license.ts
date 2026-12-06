@@ -161,11 +161,18 @@ export async function checkLicenseOnline(
   const result = await callLicenseCheck(licenseKey, cfg);
   const now = Date.now();
   const prev = readLicenseState();
+  // A network failure says nothing about whether the key is still valid. It
+  // used to overwrite lastOk with false, which made isValidOffline() return
+  // false immediately, so a correctly activated device locked itself out the
+  // first time the internet dropped instead of using the 7-day grace window.
+  // Keep the last known-good activation when the server simply could not be
+  // reached; only an actual server answer may revoke it.
+  const keepKnownGood = result.reason === 'network_error' && prev?.lastOk === true;
   const next: LicenseState = {
     licenseKey,
     summary: result.summary ?? prev?.summary ?? null,
     lastReason: result.reason,
-    lastOk: result.ok,
+    lastOk: keepKnownGood ? true : result.ok,
     lastCheckedAt: now,
     lastOkAt: result.ok ? now : prev?.lastOkAt ?? null,
   };
