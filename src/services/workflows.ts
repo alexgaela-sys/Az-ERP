@@ -4214,6 +4214,8 @@ export class WorkflowService {
     partyId: string;
     chequeNumber: string;
     bankName: string;
+    /** Branch of the issuing bank (اسم الفرع) — optional. */
+    bankBranch?: string;
     amount: number;
     currency: 'EGP' | 'USD';
     /** F-CHQ-FX — EGP-per-USD rate this cheque is recognized at (REQUIRED for USD). */
@@ -4334,6 +4336,7 @@ export class WorkflowService {
       partyType: params.type === 'incoming' ? 'customer' : 'supplier',
       partyId: params.partyId,
       bankName: params.bankName?.trim() || 'بنك غير محدد',
+      bankBranch: params.bankBranch?.trim() || undefined,
       amount,
       currency: params.currency,
       // F-CHQ-FX: the rate this cheque was recognized at — every later

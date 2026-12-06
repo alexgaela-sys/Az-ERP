@@ -776,6 +776,8 @@ export interface Cheque {
   partyType: 'customer' | 'supplier';
   partyId: string;
   bankName: string;
+  /** Branch the cheque is drawn on (اسم الفرع) — optional, printed on the cheque book. */
+  bankBranch?: string;
   amount: number;
   currency: 'EGP' | 'USD';
   /**

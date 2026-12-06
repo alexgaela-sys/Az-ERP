@@ -23,6 +23,7 @@ export const ChequesView: React.FC = () => {
   // New Cheque Form State
   const [chequeNumber, setChequeNumber] = useState('');
   const [bankName, setBankName] = useState('بنك مصر');
+  const [bankBranch, setBankBranch] = useState('');
   const [partyId, setPartyId] = useState('');
   const [amount, setAmount] = useState(10000);
   const [currency, setCurrency] = useState<'EGP' | 'USD'>('EGP');
@@ -117,6 +118,7 @@ export const ChequesView: React.FC = () => {
       partyId,
       chequeNumber: chequeNumber.trim(),
       bankName: bankName.trim(),
+      bankBranch: bankBranch.trim() || undefined,
       amount: Number(amount),
       currency,
       issueDate,
@@ -156,7 +158,7 @@ export const ChequesView: React.FC = () => {
       return [
         c.chequeNumber,
         `"${party.replace(/"/g, '""')}"`,
-        `"${c.bankName.replace(/"/g, '""')}"`,
+        `"${c.bankName.replace(/"/g, '""')}${c.bankBranch ? ' - ' + c.bankBranch.replace(/"/g, '""') : ''}"`,
         c.amount.toFixed(2),
         c.currency,
         c.issueDate,
@@ -420,7 +422,7 @@ export const ChequesView: React.FC = () => {
                   <tr key={chq.id} className="hover:bg-slate-50 transition">
                     <td className="p-3.5 font-mono font-bold text-slate-900">{chq.chequeNumber}</td>
                     <td className="p-3.5 font-bold text-slate-800">{party || chq.partyId}</td>
-                    <td className="p-3.5 text-slate-700">{chq.bankName}</td>
+                    <td className="p-3.5 text-slate-700">{chq.bankName}{chq.bankBranch ? ` — ${chq.bankBranch}` : ''}</td>
                     <td className="p-3.5 text-center font-mono font-black text-slate-900">
                       {chq.amount.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} {chq.currency}
                     </td>
@@ -552,14 +554,23 @@ export const ChequesView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">البنك المسحوب عليه</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="اسم البنك"
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs focus:bg-white focus:outline-none"
-                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="اسم البنك"
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs focus:bg-white focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="الفرع"
+                      value={bankBranch}
+                      onChange={(e) => setBankBranch(e.target.value)}
+                      className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs focus:bg-white focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -595,7 +606,17 @@ export const ChequesView: React.FC = () => {
                     type="date"
                     required
                     value={issueDate}
-                    onChange={(e) => setIssueDate(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setIssueDate(v);
+                      // تاريخ الاستحقاق لازم يفضل بعد الإصدار: لو المستخدم قدّم
+                      // الإصدار بعد الاستحقاق نرجّع الاستحقاق 30 يوم من الإصدار.
+                      if (v && dueDate && dueDate < v) {
+                        const d = new Date(v);
+                        d.setDate(d.getDate() + 30);
+                        setDueDate(d.toISOString().split('T')[0]);
+                      }
+                    }}
                     className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono focus:bg-white focus:outline-none"
                   />
                 </div>
