@@ -13,6 +13,7 @@ import { ReversalService } from '../../services/reversal';
 import { ReversalButton } from '../ReversalButton';
 import { ExportAdvanceService } from '../../services/exportAdvances';
 import { ExportQuotationService } from '../../services/exportQuotations';
+import { ExportOpenPaymentsService } from '../../services/exportOpenPayments';
 import { useDbVersion } from '../../hooks/useDbVersion';
 import { ExportAdvance, ExportQuotation } from '../../types/erp';
 
@@ -843,6 +844,98 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
           </div>
         )}
       </div>
+
+      {/* YZ-68 (بند 14/هـ) — تقرير الدفعات المفتوحة للتصدير */}
+      {(() => {
+        const report = ExportOpenPaymentsService.build();
+        if (report.customers.length === 0 && report.advances.length === 0) return null;
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-xs text-slate-800">الدفعات المفتوحة للتصدير</h3>
+                <p className="text-[11px] text-slate-500">المتبقي على فواتير التصدير المرحّلة والدفعات المقدمة المفتوحة لكل عميل، وأعمار المديونية — من المستندات المرحّلة بس، مطابق لـ 1106 و2106.</p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">حتى {report.asOf}</span>
+            </div>
+            <table className="w-full text-right text-[11px]">
+              <thead className="bg-slate-100 text-slate-700 font-bold">
+                <tr>
+                  <th className="p-2.5">العميل</th>
+                  <th className="p-2.5 text-center">فواتير مفتوحة ($)</th>
+                  <th className="p-2.5 text-center">دفعات مقدمة ($)</th>
+                  <th className="p-2.5 text-center">صافي المديونية ($)</th>
+                  <th className="p-2.5 text-center">صافي (ج.م)</th>
+                  <th className="p-2.5 text-center">0-30</th>
+                  <th className="p-2.5 text-center">31-60</th>
+                  <th className="p-2.5 text-center">61-90</th>
+                  <th className="p-2.5 text-center">أكثر من 90</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {report.customers.map(c => (
+                  <tr key={c.customerId} className="hover:bg-slate-50">
+                    <td className="p-2.5 text-slate-800 font-bold">{c.customerName}</td>
+                    <td className="p-2.5 text-center font-mono">{c.invoicesUsd.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono text-blue-700">{c.advancesUsd.toLocaleString('ar-EG')}</td>
+                    <td className={`p-2.5 text-center font-mono font-black ${c.netUsd > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>{c.netUsd.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono">{c.netEgp.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono text-slate-600">{c.age0to30 ? c.age0to30.toLocaleString('ar-EG') : '—'}</td>
+                    <td className="p-2.5 text-center font-mono text-slate-600">{c.age31to60 ? c.age31to60.toLocaleString('ar-EG') : '—'}</td>
+                    <td className="p-2.5 text-center font-mono text-slate-600">{c.age61to90 ? c.age61to90.toLocaleString('ar-EG') : '—'}</td>
+                    <td className={`p-2.5 text-center font-mono ${c.ageOver90 ? 'text-rose-700 font-bold' : 'text-slate-600'}`}>{c.ageOver90 ? c.ageOver90.toLocaleString('ar-EG') : '—'}</td>
+                  </tr>
+                ))}
+                <tr className="bg-slate-50 font-bold">
+                  <td className="p-2.5 text-slate-900">الإجمالي</td>
+                  <td className="p-2.5 text-center font-mono">{report.totals.invoicesUsd.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono text-blue-700">{report.totals.advancesUsd.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono text-amber-800">{report.totals.netUsd.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{report.totals.netEgp.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{report.totals.age0to30.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{report.totals.age31to60.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{report.totals.age61to90.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono text-rose-700">{report.totals.ageOver90.toLocaleString('ar-EG')}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            {report.invoices.length > 0 && (
+              <div className="border-t border-slate-200 p-3 space-y-1">
+                <span className="text-[11px] font-bold text-slate-700">الفواتير المفتوحة</span>
+                <table className="w-full text-right text-[11px]">
+                  <thead className="text-slate-500 font-bold">
+                    <tr>
+                      <th className="p-1.5">الفاتورة</th>
+                      <th className="p-1.5 text-center">التاريخ</th>
+                      <th className="p-1.5 text-center">أيام</th>
+                      <th className="p-1.5 text-center">الإجمالي ($)</th>
+                      <th className="p-1.5 text-center">محصّل ($)</th>
+                      <th className="p-1.5 text-center">دفعات مقدمة ($)</th>
+                      <th className="p-1.5 text-center">المتبقي ($)</th>
+                      <th className="p-1.5 text-center">المتبقي (ج.م)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {report.invoices.map(i => (
+                      <tr key={i.invoiceId}>
+                        <td className="p-1.5 font-mono font-bold text-slate-800">{i.invoiceNumber}</td>
+                        <td className="p-1.5 text-center font-mono text-slate-600">{i.date}</td>
+                        <td className={`p-1.5 text-center font-mono ${i.daysOpen > 90 ? 'text-rose-700 font-bold' : 'text-slate-600'}`}>{i.daysOpen}</td>
+                        <td className="p-1.5 text-center font-mono">{i.totalUsd.toLocaleString('ar-EG')}</td>
+                        <td className="p-1.5 text-center font-mono">{i.collectedUsd.toLocaleString('ar-EG')}</td>
+                        <td className="p-1.5 text-center font-mono">{i.advancesUsd.toLocaleString('ar-EG')}</td>
+                        <td className="p-1.5 text-center font-mono font-bold text-amber-700">{i.remainingUsd.toLocaleString('ar-EG')}</td>
+                        <td className="p-1.5 text-center font-mono">{i.remainingEgp.toLocaleString('ar-EG')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Advance record dialog */}
       {showAdvanceModal && (
