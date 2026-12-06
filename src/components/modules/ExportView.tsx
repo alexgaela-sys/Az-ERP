@@ -9,7 +9,7 @@ import { AuthService } from '../../services/auth';
 import { PermissionService } from '../../services/permissions';
 import { ExportShipment } from '../../types/erp';
 
-export const ExportView: React.FC = () => {
+export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = ({ onNavigateTab }) => {
   const db = erpDb.getSnapshot();
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedShipment, setSelectedShipment] = useState<ExportShipment | null>(null);
@@ -506,15 +506,30 @@ export const ExportView: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">البنك / حساب USD</label>
-                <select
-                  value={collectBankId}
-                  onChange={(e) => setCollectBankId(e.target.value)}
-                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
-                >
-                  {usdBanks.map(b => (
-                    <option key={b.id} value={b.id}>{b.bankName} — {b.accountNumber}</option>
-                  ))}
-                </select>
+                {usdBanks.length === 0 ? (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      مفيش حساب بنكي بالدولار مسجّل، والتحصيل لازم يتسجل على حساب دولار (USD) — الجنيه مش هيقبل التحصيل ده.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => { setShowCollectModal(null); onNavigateTab?.('banks'); }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px]"
+                    >
+                      افتح شاشة البنوك وأنشئ حساب دولار
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={collectBankId}
+                    onChange={(e) => setCollectBankId(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                  >
+                    {usdBanks.map(b => (
+                      <option key={b.id} value={b.id}>{b.bankName} — {b.accountNumber}</option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div>
@@ -537,7 +552,9 @@ export const ExportView: React.FC = () => {
               </button>
               <button
                 onClick={handleSaveCollection}
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md"
+                disabled={usdBanks.length === 0}
+                title={usdBanks.length === 0 ? 'أنشئ حساب بنكي بالدولار الأول' : undefined}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 تسجيل التحصيل وترحيل القيد
               </button>

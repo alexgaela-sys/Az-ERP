@@ -256,7 +256,7 @@ export function App() {
             {activeTab === 'customers' && <CustomersView />}
             {activeTab === 'suppliers' && <SuppliersView />}
             {activeTab === 'representatives' && <RepresentativesView />}
-            {activeTab === 'export' && <ExportView />}
+            {activeTab === 'export' && <ExportView onNavigateTab={(tab) => setActiveTab(tab as NavTab)} />}
             {activeTab === 'treasury' && <TreasuryView />}
             {activeTab === 'banks' && <BanksView />}
             {activeTab === 'cheques' && <ChequesView />}
