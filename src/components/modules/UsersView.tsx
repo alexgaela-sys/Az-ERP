@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useDbVersion } from '../../hooks/useDbVersion';
 import { useModuleWriteAccess } from '../../hooks/usePermissions';
 import { 
   KeyRound, Plus, Shield, ShieldCheck, UserCheck, 
@@ -17,6 +18,11 @@ import {
 
 export const UsersView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // YZ-54: erpDb mutates in place, so the users table only refreshed after a
+  // full reload. Subscribing to the db version re-renders it right after a save.
+  const dbVersion = useDbVersion();
+  const allUsers = useMemo(() => db.users.slice(), [db.users, dbVersion]);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [busy, setBusy] = useState(false);
   // QA-25: UI permission affordance (service authorization stays the real wall).
@@ -95,6 +101,7 @@ export const UsersView: React.FC = () => {
       setBusy(false);
       setShowAddModal(false);
       setName(''); setUsername(''); setPassword(''); setEmail('');
+      setSavedMsg(`تم إنشاء المستخدم ${name} وحساب الدخول بتاعه على السيرفر بنجاح.`);
       return;
     }
 
@@ -118,6 +125,7 @@ export const UsersView: React.FC = () => {
     setUsername('');
     setPassword('');
     setEmail('');
+    setSavedMsg(`تم إنشاء المستخدم ${name} بنجاح.`);
   };
 
   // ---- cloud-only account actions ----
@@ -286,6 +294,14 @@ export const UsersView: React.FC = () => {
         </button>
       </div>
 
+      {/* YZ-54: نجاح الحفظ يظهر جوه الشاشة، والجدول بيتحدّث فورًا. */}
+      {savedMsg && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-between gap-3">
+          <span>{savedMsg}</span>
+          <button onClick={() => setSavedMsg(null)} className="text-emerald-700 hover:text-emerald-900 font-black">×</button>
+        </div>
+      )}
+
       {/* Users Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <table className="w-full text-right text-xs">
@@ -302,7 +318,7 @@ export const UsersView: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {db.users.map(u => (
+            {allUsers.map(u => (
               <tr key={u.id} className="hover:bg-slate-50">
                 <td className="p-3.5 font-bold text-slate-900">
                   <div className="flex items-center gap-2.5">

@@ -1,7 +1,7 @@
 // Cashier (POS) screen — fast retail checkout for walk-in customers.
 // Reuses the exact same accounting/inventory posting path as the regular
 // Sales module (WorkflowService.createSalesInvoice): no parallel ledger logic.
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Banknote, Search, Trash2, X, Undo2 } from 'lucide-react';
 import { erpDb, generateErpId } from '../../services/db';
 import { WorkflowService } from '../../services/workflows';
@@ -207,6 +207,12 @@ export const CashierView: React.FC = () => {
   const total = subtotal + vat;
   const cashReceivedNum = Number(cashReceived) || 0;
   const change = paymentMethod === 'cash' ? cashReceivedNum - total : 0;
+
+  // YZ-55: الخانة تتعبي بالإجمالي افتراضيًا (وتتحدّث مع تغير السلة أو طريقة الدفع).
+  useEffect(() => {
+    if (paymentMethod === 'cash') setCashReceived(total > 0 ? total.toFixed(2) : '');
+    else setCashReceived('');
+  }, [paymentMethod, total]);
 
   const filteredProducts = finishedProducts.filter(i => {
     if (!search.trim()) return true;
@@ -472,8 +478,31 @@ export const CashierView: React.FC = () => {
               value={cashReceived}
               onChange={e => setCashReceived(e.target.value)}
               className="w-full p-2 rounded-xl border border-cream-300 text-sm font-mono"
-              placeholder="0.00"
+              placeholder={total > 0 ? total.toFixed(2) : '0.00'}
             />
+            {/* YZ-55: أزرار سريعة بدل كتابة المبلغ كل مرة. */}
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setCashReceived(total.toFixed(2))}
+                className="px-2 py-1 rounded-lg bg-white border border-cream-300 text-[11px] font-bold text-cream-800"
+              >
+                مبلغ مضبوط ({total.toFixed(2)})
+              </button>
+              {[50, 100, 200, 500].map(denom => {
+                const rounded = Math.ceil(total / denom) * denom;
+                return (
+                  <button
+                    key={denom}
+                    type="button"
+                    onClick={() => setCashReceived(rounded.toFixed(2))}
+                    className="px-2 py-1 rounded-lg bg-white border border-cream-300 text-[11px] font-bold text-cream-800"
+                  >
+                    {rounded.toFixed(0)}
+                  </button>
+                );
+              })}
+            </div>
             {cashReceivedNum > 0 && (
               <div className="text-xs font-bold text-emerald-700">الباقي: {Math.max(0, change).toFixed(2)} ج.م</div>
             )}

@@ -436,7 +436,7 @@ export class WorkflowService {
         return `سعر الصرف (${exchangeRate}) بعيد جدًا عن السعر الرسمي (${official.rate.toFixed(2)} بتاريخ ${official.asOfDate}) — تأكد من الرقم قبل الحفظ`;
       }
     } else if (exchangeRate < 5 || exchangeRate > 500) {
-      return `سعر الصرف (${exchangeRate}) غير منطقي — تأكد من الرقم قبل الحفظ`;
+      return `سعر الصرف (${exchangeRate}) غير منطقي، ومفيش سعر رسمي مسجّل بتاريخ ${date} — اضبط سعر الصرف من إعدادات الشركة أو اكتبه في خانة سعر الصرف بالفاتورة قبل الحفظ`;
     }
     return null;
   }
