@@ -8,6 +8,7 @@ import { erpDb } from '../../services/db';
 import { AccountingEngine } from '../../services/accounting';
 import { MasterDataService } from '../../services/masterData';
 import { YearCloseService } from '../../services/yearClose';
+import { FixedAssetService } from '../../services/fixedAssets';
 import { AuthService } from '../../services/auth';
 import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory, AccountCategory } from '../../types/erp';
 import { printDocument } from '../printUtils';
@@ -26,7 +27,7 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
   // erpDb mutates this same object in place, so memo dependencies on db arrays
   // never change on their own — the version is what makes them recompute.
   const dbVersion = useDbVersion();
-  const [activeTab, setActiveTab] = useState<'journals' | 'ledger' | 'chart' | 'periods'>('journals');
+  const [activeTab, setActiveTab] = useState<'journals' | 'ledger' | 'chart' | 'periods' | 'fixed_assets'>('journals');
   const [showAddJvModal, setShowAddJvModal] = useState(false);
   const [selectedJvDetails, setSelectedJvDetails] = useState<JournalEntry | null>(null);
 
@@ -287,6 +288,62 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
     if (!res.success) { setCloseErr(res.error || 'تعذر إعادة فتح السنة'); return; }
     setReopenReason('');
     setCloseMsg(res.message || 'تم إعادة فتح السنة');
+  };
+
+  // YZ-65 — الأصول الثابتة والإهلاك: السجل، تشغيل الإهلاك الشهري، والاستبعاد.
+  const fixedAssets = useMemo(() => FixedAssetService.list(), [dbVersion]);
+  const [showFaModal, setShowFaModal] = useState(false);
+  const [faName, setFaName] = useState('');
+  const [faAccountId, setFaAccountId] = useState('acc-1210');
+  const [faDate, setFaDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [faCost, setFaCost] = useState('');
+  const [faSalvage, setFaSalvage] = useState('0');
+  const [faLife, setFaLife] = useState('60');
+  const [faPayFrom, setFaPayFrom] = useState<'cash' | 'bank' | 'none'>('cash');
+  const [faBankId, setFaBankId] = useState('');
+  const [faMsg, setFaMsg] = useState<string | null>(null);
+  const [faErr, setFaErr] = useState<string | null>(null);
+  const [faDepDate, setFaDepDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [disposeAssetId, setDisposeAssetId] = useState<string | null>(null);
+  const [disposeDate, setDisposeDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [disposeProceeds, setDisposeProceeds] = useState('0');
+  const [disposeMethod, setDisposeMethod] = useState<'sale' | 'scrap'>('sale');
+  const [disposeReason, setDisposeReason] = useState('');
+  const faAssetAccounts = db.accounts.filter(a => !a.isHeader && a.category === 'Assets' && a.parentId === 'acc-12');
+
+  const handleCreateAsset = () => {
+    setFaMsg(null); setFaErr(null);
+    const res = FixedAssetService.create({
+      nameAr: faName, assetAccountId: faAccountId, purchaseDate: faDate,
+      cost: Number(faCost) || 0, salvageValue: Number(faSalvage) || 0,
+      usefulLifeMonths: Number(faLife) || 0,
+      payFrom: faPayFrom, bankAccountId: faPayFrom === 'bank' ? faBankId : undefined,
+      userId: sessionUser?.id, userName: sessionUser?.name,
+    });
+    if (!res.success) { setFaErr(res.error || 'تعذر تسجيل الأصل'); return; }
+    setShowFaModal(false);
+    setFaName(''); setFaCost(''); setFaSalvage('0');
+    setFaMsg(res.message || 'تم تسجيل الأصل');
+  };
+
+  const handleDepreciate = () => {
+    setFaMsg(null); setFaErr(null);
+    const res = FixedAssetService.depreciateDue({ asOfDate: faDepDate, userId: sessionUser?.id, userName: sessionUser?.name });
+    if (!res.success) { setFaErr(res.error || 'تعذر ترحيل الإهلاك'); return; }
+    setFaMsg(res.message || 'تم الإهلاك');
+  };
+
+  const handleDispose = () => {
+    if (!disposeAssetId) return;
+    setFaMsg(null); setFaErr(null);
+    const res = FixedAssetService.dispose({
+      assetId: disposeAssetId, date: disposeDate, proceeds: Number(disposeProceeds) || 0,
+      method: disposeMethod, reason: disposeReason,
+      userId: sessionUser?.id, userName: sessionUser?.name,
+    });
+    if (!res.success) { setFaErr(res.error || 'تعذر استبعاد الأصل'); return; }
+    setDisposeAssetId(null); setDisposeReason(''); setDisposeProceeds('0');
+    setFaMsg(res.message || 'تم الاستبعاد');
   };
 
   // Requirement 6: General Ledger Computation from actual posted journal entries & lines
@@ -552,6 +609,14 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
           }`}
         >
           الفترات المالية والإقفال ({db.accountingPeriods.length})
+        </button>
+        <button
+          onClick={() => setActiveTab('fixed_assets')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeTab === 'fixed_assets' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          الأصول الثابتة والإهلاك ({(db.fixedAssets || []).length})
         </button>
       </div>
 
@@ -1123,6 +1188,222 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
                 />
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: FIXED ASSETS (YZ-65) */}
+      {activeTab === 'fixed_assets' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-xs text-slate-800">سجل الأصول الثابتة والإهلاك</h3>
+              <p className="text-[11px] text-slate-500">إهلاك شهري بقسط ثابت (6110 / 1299)، والاستبعاد بيطلع الأصل ويرحّل الفرق ربح 4106 أو خسارة 7102.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="date" value={faDepDate} onChange={e => setFaDepDate(e.target.value)} className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-mono" />
+              <button onClick={handleDepreciate} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 text-white hover:bg-emerald-800">تشغيل الإهلاك حتى التاريخ</button>
+              <button onClick={() => { setShowFaModal(true); setFaErr(null); }} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white hover:bg-slate-800">
+                <Plus className="w-3.5 h-3.5" />
+                أصل جديد
+              </button>
+            </div>
+          </div>
+
+          {faMsg && <div className="m-3 rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-[11px] font-bold text-emerald-800">{faMsg}</div>}
+          {faErr && <div className="m-3 rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-800">{faErr}</div>}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3">
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">عدد الأصول النشطة</span>
+              <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{fixedAssets.filter(a => a.status === 'active').length}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">إجمالي التكلفة</span>
+              <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{fixedAssets.reduce((s, a) => s + a.cost, 0).toLocaleString('ar-EG')}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">مجمع الإهلاك</span>
+              <div className="text-sm font-black font-mono text-amber-700 mt-0.5">{fixedAssets.reduce((s, a) => s + a.accumulatedDepreciation, 0).toLocaleString('ar-EG')}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">القيمة الدفترية</span>
+              <div className="text-sm font-black font-mono text-emerald-800 mt-0.5">{fixedAssets.reduce((s, a) => s + a.bookValue, 0).toLocaleString('ar-EG')}</div>
+            </div>
+          </div>
+
+          <table className="w-full text-right text-[11px]">
+            <thead className="bg-slate-100 text-slate-700 font-bold">
+              <tr>
+                <th className="p-2.5">الكود</th>
+                <th className="p-2.5">الأصل</th>
+                <th className="p-2.5">الحساب</th>
+                <th className="p-2.5 text-center">الشراء</th>
+                <th className="p-2.5 text-center">التكلفة</th>
+                <th className="p-2.5 text-center">القسط الشهري</th>
+                <th className="p-2.5 text-center">مجمع الإهلاك</th>
+                <th className="p-2.5 text-center">القيمة الدفترية</th>
+                <th className="p-2.5 text-center">آخر شهر</th>
+                <th className="p-2.5 text-center">الحالة</th>
+                <th className="p-2.5 text-center">إجراء</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {fixedAssets.length === 0 && (
+                <tr><td colSpan={11} className="p-6 text-center text-slate-500">مفيش أصول ثابتة مسجلة لحد الآن</td></tr>
+              )}
+              {fixedAssets.map(a => {
+                const acc = db.accounts.find(x => x.id === a.assetAccountId);
+                return (
+                  <tr key={a.id} className="hover:bg-slate-50">
+                    <td className="p-2.5 font-mono font-bold text-slate-900">{a.code}</td>
+                    <td className="p-2.5 text-slate-800">{a.nameAr}</td>
+                    <td className="p-2.5 text-slate-600">{acc ? `${acc.code} — ${acc.nameAr}` : a.assetAccountId}</td>
+                    <td className="p-2.5 text-center font-mono text-slate-600">{a.purchaseDate}</td>
+                    <td className="p-2.5 text-center font-mono font-bold">{a.cost.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono">{a.monthlyDepreciation.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono text-amber-700">{a.accumulatedDepreciation.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono font-black text-emerald-800">{a.bookValue.toLocaleString('ar-EG')}</td>
+                    <td className="p-2.5 text-center font-mono text-slate-500">{a.lastDepreciatedThrough || '-'}</td>
+                    <td className="p-2.5 text-center">
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${a.status === 'disposed' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}`}>
+                        {a.status === 'disposed' ? `مستبعد ${a.disposal?.date || ''}` : 'نشط'}
+                      </span>
+                    </td>
+                    <td className="p-2.5 text-center">
+                      {a.status === 'active' ? (
+                        <button onClick={() => { setDisposeAssetId(a.id); setDisposeDate(new Date().toISOString().split('T')[0]); setDisposeProceeds('0'); setDisposeMethod('sale'); setDisposeReason(''); setFaErr(null); }}
+                          className="px-2 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-300 font-bold text-[10px]">استبعاد</button>
+                      ) : <span className="text-slate-300">—</span>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Fixed asset create dialog */}
+      {showFaModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تسجيل أصل ثابت جديد</h3>
+              <button onClick={() => setShowFaModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">اسم الأصل</label>
+              <input type="text" value={faName} onChange={e => setFaName(e.target.value)} placeholder="مثال: ماكينة تعبئة" className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">حساب الأصل</label>
+              <select value={faAccountId} onChange={e => setFaAccountId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                {(faAssetAccounts.length ? faAssetAccounts : db.accounts.filter(a => !a.isHeader && a.category === 'Assets')).map(a => (
+                  <option key={a.id} value={a.id}>{a.code} — {a.nameAr}</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ الشراء</label>
+                <input type="date" value={faDate} onChange={e => setFaDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التكلفة (ج.م)</label>
+                <input type="number" value={faCost} onChange={e => setFaCost(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">القيمة التخريدية</label>
+                <input type="number" value={faSalvage} onChange={e => setFaSalvage(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">العمر الإنتاجي (شهور)</label>
+                <input type="number" value={faLife} onChange={e => setFaLife(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">الدفع</label>
+              <select value={faPayFrom} onChange={e => setFaPayFrom(e.target.value as 'cash' | 'bank' | 'none')} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                <option value="cash">من الخزينة (قيد شراء)</option>
+                <option value="bank">من البنك (قيد شراء)</option>
+                <option value="none">مرسمل بالفعل — بدون قيد</option>
+              </select>
+            </div>
+            {faPayFrom === 'bank' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">الحساب البنكي</label>
+                <select value={faBankId} onChange={e => setFaBankId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                  <option value="">— اختر —</option>
+                  {db.bankAccounts.filter(b => b.active !== false).map(b => <option key={b.id} value={b.id}>{b.bankName} ({b.accountNumber})</option>)}
+                </select>
+              </div>
+            )}
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-700">
+              القسط الشهري: {(() => { const c = Number(faCost) || 0; const sv = Number(faSalvage) || 0; const life = Number(faLife) || 0; return life > 0 && c > sv ? Math.round(((c - sv) / life) * 100) / 100 : 0; })().toLocaleString('ar-EG')} ج.م
+            </div>
+            {faErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{faErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setShowFaModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleCreateAsset} className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">حفظ الأصل وترحيل القيد</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fixed asset disposal dialog */}
+      {disposeAssetId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">استبعاد أصل</h3>
+              <button onClick={() => setDisposeAssetId(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            {(() => {
+              const a = fixedAssets.find(x => x.id === disposeAssetId);
+              if (!a) return null;
+              const bookValue = Math.round((a.cost - a.accumulatedDepreciation) * 100) / 100;
+              const proceeds = Number(disposeProceeds) || 0;
+              const diff = Math.round((proceeds - bookValue) * 100) / 100;
+              return (
+                <>
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700">
+                    {a.code} — {a.nameAr} · التكلفة {a.cost.toLocaleString('ar-EG')} · مجمع الإهلاك {a.accumulatedDepreciation.toLocaleString('ar-EG')} · القيمة الدفترية <span className="font-bold">{bookValue.toLocaleString('ar-EG')}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">نوع الاستبعاد</label>
+                      <select value={disposeMethod} onChange={e => setDisposeMethod(e.target.value as 'sale' | 'scrap')} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                        <option value="sale">بيع</option>
+                        <option value="scrap">تكهين</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ الاستبعاد</label>
+                      <input type="date" value={disposeDate} onChange={e => setDisposeDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">مبلغ البيع (ج.م)</label>
+                    <input type="number" value={disposeProceeds} onChange={e => setDisposeProceeds(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+                  </div>
+                  <div className={`rounded-xl px-3 py-2 text-[11px] font-bold ${diff >= 0 ? 'bg-emerald-50 border border-emerald-200 text-emerald-900' : 'bg-rose-50 border border-rose-200 text-rose-900'}`}>
+                    {diff >= 0 ? 'ربح بيع' : 'خسارة استبعاد'}: {Math.abs(diff).toLocaleString('ar-EG')} ج.م ({diff >= 0 ? '4106' : '7102'})
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">سبب الاستبعاد (إلزامي)</label>
+                    <input type="text" value={disposeReason} onChange={e => setDisposeReason(e.target.value)} placeholder="مثال: بيع بعد انتهاء العمر الإنتاجي" className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+                  </div>
+                </>
+              );
+            })()}
+            {faErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{faErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setDisposeAssetId(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleDispose} disabled={disposeReason.trim().length < 3} className="px-5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs shadow-md disabled:opacity-40">تنفيذ الاستبعاد</button>
+            </div>
           </div>
         </div>
       )}
