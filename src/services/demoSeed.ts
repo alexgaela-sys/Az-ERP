@@ -826,6 +826,32 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   }
 
   // ----------------------------------------------------- bank & cash movement
+  // Open the demo with the capital actually sitting in the bank and the till,
+  // dated before the first purchase: without it the seeded purchases and wages
+  // drive both the bank and the cash box below zero, and the treasury screen
+  // opens on a negative running balance.
+  const capitalToBank = WorkflowService.recordBankTransaction({
+    bankAccountId: 'bank-1',
+    type: 'deposit',
+    amount: 1300000,
+    date: daysAgo(now, 62),
+    reference: 'CAP-OPEN-01',
+    description: 'إيداع رأس المال المدفوع في البنك',
+    counterGlAccountId: 'acc-3101',
+    ...ACTOR,
+  });
+  steps.push({ step: 'إيداع رأس المال بالبنك', ok: capitalToBank.success, error: capitalToBank.error });
+
+  const capitalToCash = WorkflowService.recordTreasuryTransaction({
+    type: 'cash_receipt',
+    amount: 350000,
+    date: daysAgo(now, 60),
+    description: 'إيداع رأس المال المدفوع بالخزينة',
+    glAccountId: 'acc-3101',
+    ...ACTOR,
+  });
+  steps.push({ step: 'إيداع رأس المال بالخزينة', ok: capitalToCash.success, error: capitalToCash.error });
+
   const deposit = WorkflowService.recordBankTransaction({
     bankAccountId: 'bank-1',
     type: 'deposit',
