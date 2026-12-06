@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BookOpenCheck, Plus, Trash2 } from 'lucide-react';
 import { erpDb } from '../../services/db';
 import { OpeningBalanceService } from '../../services/openingBalances';
+import { AccountingEngine } from '../../services/accounting';
 import { installStandardBoms } from '../../services/standardFormulas';
 import { currencyForCustomerType } from '../../services/pricing';
 
@@ -15,7 +16,18 @@ export const OpeningBalancesView: React.FC = () => {
   const refresh = () => setTick(t => t + 1);
   const db = erpDb.getSnapshot();
   const [tab, setTab] = useState<Tab>('inventory');
-  const [date, setDate] = useState('2026-06-30');
+  // YZ-56 (تقرير الاختبار 2026-12-06): التاريخ الافتراضي كان ثابت 2026-06-30
+  // (٦ شهور لورا) وبره أي فترة مفتوحة، فالترحيل مايعملش حاجة من غير رسالة.
+  // الافتراضي بقى اليوم لو داخل فترة مفتوحة، وإلا أول يوم في أول فترة مفتوحة.
+  const defaultOpeningDate = (() => {
+    const openPeriods = erpDb.getSnapshot().accountingPeriods
+      .filter(p => !p.isClosed)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate));
+    const today = new Date().toISOString().split('T')[0];
+    if (openPeriods.some(p => p.startDate <= today && today <= p.endDate)) return today;
+    return openPeriods[0] ? openPeriods[0].startDate : today;
+  })();
+  const [date, setDate] = useState(defaultOpeningDate);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // inventory
@@ -28,6 +40,13 @@ export const OpeningBalancesView: React.FC = () => {
   const total = rows.reduce((s, r) => s + (Number(r.quantity) || 0) * (Number(r.unitCost) || 0), 0);
 
   const submitInventory = () => {
+    // YZ-56: نرفض التاريخ اللي بره أي فترة مفتوحة برسالة واضحة في الشاشة قبل ما
+    // نضغط «ترحيل» أصلًا، بدل ما يبان إن الزرار مش شغال.
+    const period = AccountingEngine.isPeriodOpen(date);
+    if (!period.isOpen) {
+      setMsg({ ok: false, text: period.errorAr || 'التاريخ المختار بره أي فترة مالية مفتوحة' });
+      return;
+    }
     const lines = rows.filter(r => r.itemId).map(r => ({
       itemId: r.itemId, quantity: Number(r.quantity), unitCost: Number(r.unitCost),
       batchNumber: r.batchNumber.trim() || undefined, expiryDate: r.expiryDate || undefined,
