@@ -131,7 +131,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
     .filter(j => j.isPosted && !j.isReversed && j.sourceDocumentType === 'export_collection' && j.date.startsWith(currentMonthPrefix))
     .reduce((s, j) => s + j.lines.filter(l => l.accountId === 'acc-1106').reduce((t, l) => t + (l.credit || 0), 0), 0);
   const collectionsLocalThisMonth = db.payments
-    .filter(p => p.paymentType === 'customer_receipt' && p.date.startsWith(currentMonthPrefix))
+    .filter(p => p.paymentType === 'customer_receipt' && p.status !== 'cancelled' && p.date.startsWith(currentMonthPrefix))
     .reduce((sum, p) => sum + p.amountEGP, 0);
   const collectionsThisMonth = collectionsLocalThisMonth + exportCollectionsEgp;
 

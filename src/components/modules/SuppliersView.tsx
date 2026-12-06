@@ -6,6 +6,7 @@ import {
   Calendar, Printer, Download, Filter, CheckCircle2, AlertTriangle, RefreshCw
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
+import { ReversalButton } from '../ReversalButton';
 import { Supplier } from '../../types/erp';
 import { WorkflowService } from '../../services/workflows';
 import { MasterDataService } from '../../services/masterData';
@@ -147,7 +148,7 @@ export const SuppliersView: React.FC = () => {
 
     // Payments (Debit -> reduces liability)
     db.payments
-      .filter(p => p.partyId === selectedSupplier.id && p.paymentType === 'supplier_payment' && new Date(p.date) < fromDate)
+      .filter(p => p.partyId === selectedSupplier.id && p.paymentType === 'supplier_payment' && p.status !== 'cancelled' && new Date(p.date) < fromDate)
       .forEach(p => {
         opening -= (selectedSupplier.currency === 'USD' ? p.amount : p.amountEGP);
       });
@@ -204,7 +205,7 @@ export const SuppliersView: React.FC = () => {
     // Payments (Debit)
     if (statementDocType === 'all' || statementDocType === 'supplier_payment') {
       db.payments
-        .filter(p => p.partyId === selectedSupplier.id && p.paymentType === 'supplier_payment')
+        .filter(p => p.partyId === selectedSupplier.id && p.paymentType === 'supplier_payment' && p.status !== 'cancelled')
         .forEach(p => {
           const d = new Date(p.date);
           if (d >= fromDate && d <= toDate) {
@@ -694,6 +695,11 @@ export const SuppliersView: React.FC = () => {
                         }`}>
                           {entry.documentTypeLabelAr}
                         </span>
+                        {entry.documentType === 'supplier_payment' && entry.id && (
+                          <span className="inline-block mr-1">
+                            <ReversalButton kind="supplier_payment" id={entry.id} number={entry.documentNumber} />
+                          </span>
+                        )}
                       </td>
                       <td className="p-3 text-slate-700">{entry.description}</td>
                       <td className="p-3 text-center font-mono font-bold text-emerald-700">

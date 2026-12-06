@@ -2200,7 +2200,7 @@ class ERPDatabaseService {
         const c = draft.customers.find(x => x.id === inv.customerId);
         if (c) c.currentBalance += (c.currency === 'USD' ? inv.totalAmount : inv.totalAmountEGP);
       });
-      draft.payments.filter(p => p.paymentType === 'customer_receipt').forEach(pmt => {
+      draft.payments.filter(p => p.paymentType === 'customer_receipt' && p.status !== 'cancelled').forEach(pmt => {
         const c = draft.customers.find(x => x.id === pmt.partyId);
         if (c) c.currentBalance -= (c.currency === 'USD' ? pmt.amount : pmt.amountEGP);
       });
@@ -2213,7 +2213,7 @@ class ERPDatabaseService {
         const s = draft.suppliers.find(x => x.id === inv.supplierId);
         if (s) s.currentBalance += (s.currency === 'USD' ? inv.totalAmount : inv.totalAmountEGP);
       });
-      draft.payments.filter(p => p.paymentType === 'supplier_payment').forEach(pmt => {
+      draft.payments.filter(p => p.paymentType === 'supplier_payment' && p.status !== 'cancelled').forEach(pmt => {
         const s = draft.suppliers.find(x => x.id === pmt.partyId);
         if (s) s.currentBalance -= (s.currency === 'USD' ? pmt.amount : pmt.amountEGP);
       });

@@ -5,6 +5,7 @@ import {
   Printer, Download, Filter, RefreshCw, XCircle
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
+import { ReversalButton } from '../ReversalButton';
 import { Cheque, ChequeType, ChequeStatus } from '../../types/erp';
 import { WorkflowService } from '../../services/workflows';
 import { printDocument } from '../printUtils';
@@ -469,6 +470,8 @@ export const ChequesView: React.FC = () => {
                           ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' 
                           : chq.status === 'under_collection' 
                           ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' 
+                          : chq.status === 'cancelled'
+                          ? 'bg-slate-200 text-slate-600 border border-slate-300'
                           : chq.status === 'bounced'
                           ? 'bg-rose-100 text-rose-800 border border-rose-200'
                           : isDue
@@ -481,6 +484,7 @@ export const ChequesView: React.FC = () => {
                          chq.status === 'issued' ? 'صادر للمورد' : 
                          chq.status === 'paid' ? 'مدفوع ومصروف' : 
                          chq.status === 'endorsed' ? 'مُظهَّر للمورد' : 
+                         chq.status === 'cancelled' ? 'ملغي' :
                          chq.status === 'bounced' ? 'مرتد ومرفوض' : chq.status}
                       </span>
                     </td>
@@ -502,13 +506,20 @@ export const ChequesView: React.FC = () => {
                             تحصيل بالبنك
                           </button>
                         )}
-                        {chq.type === 'incoming' && chq.status !== 'collected' && chq.status !== 'bounced' && (
+                        {chq.type === 'incoming' && chq.status !== 'collected' && chq.status !== 'bounced' && chq.status !== 'cancelled' && (
                           <button
                             onClick={() => handleUpdateStatus(chq, 'bounced')}
                             className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-200 cursor-pointer"
                           >
                             ارتداد الشيك
                           </button>
+                        )}
+                        {/* YZ-54: a cheque that was not created by a live voucher can be
+                            cancelled with a documented reversal (the voucher itself is
+                            cancelled from the receipt/payment side). */}
+                        {chq.status !== 'cancelled' && chq.status !== 'endorsed'
+                          && !(chq.relatedTransactionId && db.payments.some(p => p.id === chq.relatedTransactionId && p.status !== 'cancelled')) && (
+                          <ReversalButton kind="cheque" id={chq.id} number={chq.chequeNumber} />
                         )}
                         {chq.type === 'outgoing' && chq.status === 'issued' && (
                           <>

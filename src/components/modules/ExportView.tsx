@@ -9,6 +9,8 @@ import { AuthService } from '../../services/auth';
 import { PermissionService } from '../../services/permissions';
 import { ExportShipment } from '../../types/erp';
 import { FxRateCheckService } from '../../services/fxRateCheck';
+import { ReversalService } from '../../services/reversal';
+import { ReversalButton } from '../ReversalButton';
 
 export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = ({ onNavigateTab }) => {
   const db = erpDb.getSnapshot();
@@ -38,6 +40,8 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
   const [collectRate, setCollectRate] = useState(db.company.currentUsdExchangeRate);
   const [collectBankId, setCollectBankId] = useState('');
   const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
+  // YZ-54: bumped after a collection reversal so the modal redraws the list
+  const [collectTick, setCollectTick] = useState(0);
 
   const exportCustomers = db.customers.filter(c => c.customerType === 'export');
 
@@ -485,6 +489,55 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
               <div>المتبقي: <span className="font-mono font-bold text-emerald-700">${(showCollectModal.usdRevenue - (showCollectModal.collectedUsd || 0)).toLocaleString('en-US')}</span></div>
               <div>سعر صرف الشحنة التاريخي: <span className="font-mono font-bold">{showCollectModal.exchangeRate}</span> — الفرق بين السعر الفعلي والتاريخي يُرحّل كفروق صرف (ربح/خسارة).</div>
             </div>
+
+            {/* YZ-54: every collection already recorded on this shipment, with a
+                documented reversal per collection (the shipment itself stays). */}
+            {(() => {
+              const cols = ReversalService.listExportCollections(showCollectModal.id);
+              if (cols.length === 0) return null;
+              return (
+                <div key={collectTick} className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 text-[11px] font-bold text-slate-700 border-b border-slate-200">
+                    التحصيلات المسجلة على الشحنة ({cols.filter(c => !c.isReversed).length} سارية)
+                  </div>
+                  <table className="w-full text-[11px] text-right">
+                    <thead className="bg-white text-slate-500 font-bold">
+                      <tr>
+                        <th className="p-2">التاريخ</th>
+                        <th className="p-2">المبلغ ($)</th>
+                        <th className="p-2">السعر</th>
+                        <th className="p-2">البنك</th>
+                        <th className="p-2">الحالة</th>
+                        <th className="p-2"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cols.map(c => (
+                        <tr key={c.journalEntryId}>
+                          <td className="p-2 font-mono">{c.date}</td>
+                          <td className="p-2 font-mono font-bold">${c.amountUsd.toLocaleString('en-US')}</td>
+                          <td className="p-2 font-mono">{c.exchangeRate}</td>
+                          <td className="p-2">{c.bankName}</td>
+                          <td className="p-2">{c.isReversed ? 'ملغي (معكوس)' : 'مرحّل'}</td>
+                          <td className="p-2 text-center">
+                            {!c.isReversed && (
+                              <ReversalButton
+                                kind="export_collection"
+                                id={showCollectModal.id}
+                                shipmentId={showCollectModal.id}
+                                journalEntryId={c.journalEntryId}
+                                number={`${showCollectModal.shipmentNumber} — ${c.amountUsd.toLocaleString('en-US')}$`}
+                                onDone={() => setCollectTick(t => t + 1)}
+                              />
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
 
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">

@@ -762,6 +762,17 @@ export interface Payment {
   withholdingInvoiceId?: string;
   /** F-WH fix: cumulative EGP already reversed by sales returns (prevents double reversal). */
   withholdingReversedAmountEGP?: number;
+  /**
+   * YZ-54: a cancelled voucher is never deleted — it keeps its number and its
+   * journals (the original stays posted and is reversed), and this flag takes
+   * it out of every balance, statement and collection total.
+   */
+  status?: 'posted' | 'cancelled';
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelReason?: string;
+  /** The reversing journals this cancellation posted (oldest first). */
+  reversalJournalEntryIds?: string[];
 }
 
 export interface PaymentAllocation {
@@ -773,7 +784,7 @@ export interface PaymentAllocation {
 }
 
 export type ChequeType = 'incoming' | 'outgoing';
-export type ChequeStatus = 'received' | 'under_collection' | 'collected' | 'returned' | 'bounced' | 'issued' | 'due' | 'paid' | 'endorsed';
+export type ChequeStatus = 'received' | 'under_collection' | 'collected' | 'returned' | 'bounced' | 'issued' | 'due' | 'paid' | 'endorsed' | 'cancelled';
 
 export interface Cheque {
   id: string;
@@ -806,6 +817,8 @@ export interface Cheque {
   notes?: string;
   /** Set when an incoming cheque is endorsed (handed over) to a supplier instead of being collected. */
   endorsedToSupplierId?: string;
+  /** YZ-54: why the cheque was cancelled (a cancelled cheque is never deleted). */
+  cancelReason?: string;
   /** Last journal posted for the latest status transition (informational). */
   journalEntryId?: string;
   /**

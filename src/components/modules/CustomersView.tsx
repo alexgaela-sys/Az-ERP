@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { CancelDocButton } from '../CancelDocButton';
+import { ReversalButton } from '../ReversalButton';
 import { useModuleWriteAccess } from '../../hooks/usePermissions';
 import { 
   Users, Plus, Search, FileText, Phone, 
@@ -1177,6 +1178,11 @@ export const CustomersView: React.FC = () => {
                           }`}>
                             {line.documentTypeLabelAr}
                           </span>
+                          {line.documentType === 'customer_payment' && line.link?.recordId && (
+                            <span className="inline-block mr-1">
+                              <ReversalButton kind="customer_receipt" id={line.link.recordId} number={line.documentNumber} />
+                            </span>
+                          )}
                         </td>
                         <td className="p-3.5 text-slate-800">{line.description}</td>
                         <td className="p-3.5 text-left font-mono font-bold text-rose-700 whitespace-nowrap">

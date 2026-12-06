@@ -1116,7 +1116,7 @@ export class WorkflowService {
     // one would block every legitimate second receipt.
     const PLACEHOLDER_REFERENCES = new Set(['سند تحصيل عميل', 'سند تحصيل', '']);
     const existingReceipts = db.payments.filter(
-      p => p.paymentType === 'customer_receipt' && p.partyId === params.customerId
+      p => p.paymentType === 'customer_receipt' && p.partyId === params.customerId && p.status !== 'cancelled'
     );
     if (referenceKey && !PLACEHOLDER_REFERENCES.has(referenceKey)
       && existingReceipts.some(p => normalizeKey(p.reference) === referenceKey)) {
@@ -2550,6 +2550,7 @@ export class WorkflowService {
       if (invoice && invoiceSubtotal > 0 && invoiceWithholding > 0 && revenueNet > 0) {
         const linkedReceipts = db.payments.filter(
           p => p.paymentType === 'customer_receipt'
+            && p.status !== 'cancelled'
             && p.partyId === params.customerId
             && p.withholdingInvoiceId === invoice.id
             && Number(p.withholdingAmountEGP) > 0
@@ -4077,6 +4078,9 @@ export class WorkflowService {
       paid: [],
       bounced: [],
       returned: [],
+      // YZ-54: a cancelled cheque is terminal — it is reopened by re-registering
+      // the cheque, never by moving the cancelled record forward.
+      cancelled: [],
     };
     const allowedNext = ALLOWED_TRANSITIONS[cheque.status] || [];
     if (!allowedNext.includes(params.newStatus)) {
