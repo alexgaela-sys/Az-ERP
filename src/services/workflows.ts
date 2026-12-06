@@ -3981,6 +3981,8 @@ export class WorkflowService {
     chequeId: string;
     newStatus: ChequeStatus;
     date: string;
+    /** YZ-50: the bank account the cheque was collected in / paid from. */
+    bankAccountId?: string;
     reason?: string;
     userId?: string;
     userName?: string;
@@ -4022,9 +4024,26 @@ export class WorkflowService {
       };
     }
 
-    const bank = cheque.currency === 'USD'
-      ? (db.bankAccounts.find(b => b.currency === 'USD') || db.bankAccounts.find(b => b.currency === 'EGP') || db.bankAccounts[0])
-      : (db.bankAccounts.find(b => b.currency === 'EGP') || db.bankAccounts[0]);
+    // YZ-50 (تقرير الاختبار 2026-12-06): البنك اللي الشيك اتحصّل فيه بقى اختيار
+    // المستخدم. قبل كده كان بياخد أول حساب من نفس العملة بصمت، فمفيش طريقة
+    // تتأكد إن التحصيل اتسجل على الحساب الصح — وخصوصًا حساب الدولار.
+    const bank = params.bankAccountId
+      ? db.bankAccounts.find(b => b.id === params.bankAccountId)
+      : (cheque.currency === 'USD'
+        ? (db.bankAccounts.find(b => b.currency === 'USD') || db.bankAccounts.find(b => b.currency === 'EGP') || db.bankAccounts[0])
+        : (db.bankAccounts.find(b => b.currency === 'EGP') || db.bankAccounts[0]));
+    if (params.bankAccountId && !bank) {
+      return { success: false, error: 'الحساب البنكي المختار غير موجود' };
+    }
+    if (bank && cheque.currency === 'USD' && bank.currency !== 'USD') {
+      return {
+        success: false,
+        error: `الشيك بالدولار: لازم يتحصّل على حساب بنكي بالدولار، والحساب المختار (${bank.bankName || bank.accountNumber || bank.id}) بالجنيه. اختار حساب دولار أو أنشئ واحد من شاشة البنوك.`,
+      };
+    }
+    if (cheque.currency === 'USD' && (params.newStatus === 'collected' || params.newStatus === 'paid') && !db.bankAccounts.some(b => b.currency === 'USD')) {
+      return { success: false, error: 'مفيش حساب بنكي بالدولار مسجّل: أنشئ حساب دولار من شاشة البنوك الأول وبعدين سجّل تحصيل الشيك.' };
+    }
     const underCollAcc = AccountingEngine.getMappedAccountId('cheques_under_collection', 'acc-1104');
     const payableAcc = AccountingEngine.getMappedAccountId('cheques_payable', 'acc-2102');
     const recvAcc = AccountingEngine.getMappedAccountId(
@@ -4178,6 +4197,10 @@ export class WorkflowService {
         c.statusDate = params.date;
         if (lastJvId) c.journalEntryId = lastJvId;
         if (recognitionJvId) c.receiptJournalId = recognitionJvId;
+        // YZ-50: stamp the bank the money actually landed in / left from.
+        if (bank && (params.newStatus === 'collected' || params.newStatus === 'paid')) {
+          c.bankAccountId = bank.id;
+        }
       }
 
       // Keep denormalized party balances synchronized with the GL (never diverge).

@@ -778,6 +778,8 @@ export interface Cheque {
   bankName: string;
   /** Branch the cheque is drawn on (اسم الفرع) — optional, printed on the cheque book. */
   bankBranch?: string;
+  /** YZ-50: the bank account the cheque was actually collected in / paid from. */
+  bankAccountId?: string;
   amount: number;
   currency: 'EGP' | 'USD';
   /**

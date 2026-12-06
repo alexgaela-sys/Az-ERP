@@ -20,6 +20,11 @@ export const ChequesView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
+  // YZ-50: البنك اللي الشيك اتحصّل فيه / اتصرف منه
+  const [collectTarget, setCollectTarget] = useState<Cheque | null>(null);
+  const [collectBankId, setCollectBankId] = useState('');
+  const [collectDate, setCollectDate] = useState(new Date().toISOString().split('T')[0]);
+
   // New Cheque Form State
   const [chequeNumber, setChequeNumber] = useState('');
   const [bankName, setBankName] = useState('بنك مصر');
@@ -79,6 +84,16 @@ export const ChequesView: React.FC = () => {
   const handleUpdateStatus = (cheque: Cheque, newStatus: ChequeStatus) => {
     const todayStr = new Date().toISOString().split('T')[0];
 
+    // YZ-50: التحصيل/الصرف بيتسجل على بنك مختار — افتح نافذة الاختيار الأول
+    // بدل ما النظام يختار أول حساب بصمت.
+    if (newStatus === 'collected' || newStatus === 'paid') {
+      const sameCurrency = db.bankAccounts.filter(b => b.currency === cheque.currency);
+      setCollectTarget(cheque);
+      setCollectBankId((sameCurrency[0] || db.bankAccounts[0])?.id || '');
+      setCollectDate(todayStr);
+      return;
+    }
+
     if (newStatus === 'bounced' || newStatus === 'returned') {
       if (!confirm(`هل أنت متأكد من تسجيل ارتداد الشيك رقم ${cheque.chequeNumber} وإعادته للطرف؟ سيتم ترحيل القيد المحاسبي العكسي.`)) {
         return;
@@ -95,6 +110,21 @@ export const ChequesView: React.FC = () => {
       alert(res.error || 'خطأ في تحديث حالة الشيك');
       return;
     }
+  };
+
+  const handleConfirmCollect = () => {
+    if (!collectTarget) return;
+    const res = WorkflowService.updateChequeStatus({
+      chequeId: collectTarget.id,
+      newStatus: collectTarget.type === 'incoming' ? 'collected' : 'paid',
+      date: collectDate,
+      bankAccountId: collectBankId || undefined,
+    });
+    if (!res.success) {
+      alert(res.error || 'خطأ في تسجيل التحصيل');
+      return;
+    }
+    setCollectTarget(null);
   };
 
   const handleCreateCheque = (e: React.FormEvent) => {
@@ -659,6 +689,75 @@ export const ChequesView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {collectTarget && (
+        <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-black text-slate-900">
+                {collectTarget.type === 'incoming' ? 'تسجيل تحصيل الشيك بالبنك' : 'صرف الشيك من البنك'}
+              </h3>
+              <button onClick={() => setCollectTarget(null)} className="text-slate-400 hover:text-slate-700 text-lg leading-none">×</button>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+              <div className="flex justify-between"><span className="text-slate-500">رقم الشيك</span><span className="font-mono font-bold">{collectTarget.chequeNumber}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">البنك المسحوب عليه</span><span className="font-bold">{collectTarget.bankName}{collectTarget.bankBranch ? ` — ${collectTarget.bankBranch}` : ''}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">المبلغ</span><span className="font-mono font-bold">{collectTarget.amount.toLocaleString('ar-EG')} {collectTarget.currency}</span></div>
+            </div>
+
+            {(() => {
+              const sameCurrency = db.bankAccounts.filter(b => b.currency === collectTarget.currency);
+              if (sameCurrency.length === 0) {
+                return (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
+                    <p className="text-[11px] font-bold text-amber-900">
+                      مفيش حساب بنكي بـ{collectTarget.currency === 'USD' ? 'الدولار' : 'الجنيه'} مسجّل. الشيك لازم يتحصّل على حساب بنفس عملته — أنشئ الحساب من شاشة البنوك الأول.
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">البنك / الحساب اللي اتحصّل فيه</label>
+                  <select
+                    value={collectBankId}
+                    onChange={(e) => setCollectBankId(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                  >
+                    {sameCurrency.map(b => (
+                      <option key={b.id} value={b.id}>{b.bankName} — {b.accountNumber} ({b.currency})</option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ التحصيل</label>
+              <input
+                type="date"
+                value={collectDate}
+                onChange={(e) => setCollectDate(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setCollectTarget(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">
+                إلغاء
+              </button>
+              <button
+                onClick={handleConfirmCollect}
+                disabled={db.bankAccounts.filter(b => b.currency === collectTarget.currency).length === 0}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {collectTarget.type === 'incoming' ? 'تأكيد التحصيل وترحيل القيد' : 'تأكيد الصرف وترحيل القيد'}
+              </button>
+            </div>
           </div>
         </div>
       )}
