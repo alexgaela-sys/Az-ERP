@@ -3740,6 +3740,9 @@ export class WorkflowService {
     glAccountId: string; // counterparty GL account (revenue/expense/receivable...)
     targetGlAccountId?: string; // for cash_transfer: the second treasury/bank account
     partyName?: string;
+    /** YZ-53: صرف أكبر من رصيد الخزينة — يحتاج اعتماد + سبب مكتوب. */
+    allowOverdraft?: boolean;
+    overdraftReason?: string;
     userId?: string;
     userName?: string;
     isTest?: boolean;
@@ -3761,18 +3764,34 @@ export class WorkflowService {
     const isTransfer = params.type === 'cash_transfer';
     const amt = Number(params.amount);
 
-    // YZ-11 fix: no check existed for paying/transferring out more cash than
-    // is actually in the drawer — warns (doesn't block, same non-blocking
-    // pattern as the sales credit-limit check) so a real cash shortfall is
-    // never silent.
+    // YZ-53 (تقرير الاختبار 2026-12-06): نفس قاعدة البنوك بالظبط — الافتراضي
+    // رفض صرف/تحويل أكبر من رصيد الخزينة، والسحب على المكشوف يحتاج صلاحية
+    // اعتماد على الخزينة + سبب مكتوب + سجل تدقيق.
     let overdraftWarning: string | undefined;
+    let overdraftApprovedBy: string | undefined;
     if (!isReceipt) {
       const sourceAccId = isTransfer ? params.glAccountId : cashAcc;
       const sourceAcc = db.accounts.find(a => a.id === sourceAccId);
       if (sourceAcc) {
-        const resultingBalance = (sourceAcc.currentBalance || 0) - amt;
+        const available = sourceAcc.currentBalance || 0;
+        const resultingBalance = available - amt;
         if (resultingBalance < 0) {
-          overdraftWarning = `تنبيه: رصيد "${sourceAcc.nameAr}" سيصبح سالباً (${resultingBalance.toLocaleString('ar-EG')} ج.م) بعد هذه الحركة. تم التنفيذ وفق سياسة النظام.`;
+          if (!params.allowOverdraft) {
+            return {
+              success: false,
+              error: `رصيد "${sourceAcc.nameAr}" هو ${available.toLocaleString('ar-EG')} ج.م ولا يكفي لصرف ${amt.toLocaleString('ar-EG')} ج.م — الحركة هتخلّي الرصيد ${resultingBalance.toLocaleString('ar-EG')}. قلّل المبلغ، أو سجّل الإيداع/التحصيل الأول، أو فعّل «سحب على المكشوف» بسبب مكتوب لو ليك صلاحية الاعتماد.`,
+            };
+          }
+          const overGuard = AuthorizationService.enforce('treasury', 'approve', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+          if (!overGuard.allowed) {
+            return { success: false, error: `السحب على المكشوف من الخزينة يحتاج صلاحية «اعتماد» على الخزينة — ${overGuard.error || ''}`.trim() };
+          }
+          const reason = (params.overdraftReason || '').trim();
+          if (!reason) {
+            return { success: false, error: 'السحب على المكشوف يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+          }
+          overdraftApprovedBy = overGuard.userName || params.userName || 'غير معروف';
+          overdraftWarning = `تنبيه: رصيد "${sourceAcc.nameAr}" بقى سالب (${resultingBalance.toLocaleString('ar-EG')} ج.م) بسحب على المكشوف معتمد من ${overdraftApprovedBy} — السبب: ${reason}`;
         }
       }
     }
@@ -3848,7 +3867,8 @@ export class WorkflowService {
         module: 'إدارة الخزينة',
         action: 'create',
         recordId: countId,
-        description: `تسجيل حركة خزينة ${receiptNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} ج.م`,
+        description: `تسجيل حركة خزينة ${receiptNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} ج.م`
+          + (overdraftApprovedBy ? ` — سحب على المكشوف معتمد من ${overdraftApprovedBy}، السبب: ${(params.overdraftReason || '').trim()}` : ''),
       });
     });
 
@@ -3867,6 +3887,9 @@ export class WorkflowService {
     description: string;
     counterGlAccountId: string; // where the money goes to / comes from
     targetBankAccountId?: string; // for transfers
+    /** YZ-53: سحب أكبر من الرصيد — يحتاج اعتماد + سبب مكتوب. */
+    allowOverdraft?: boolean;
+    overdraftReason?: string;
     userId?: string;
     userName?: string;
     isTest?: boolean;
@@ -3878,20 +3901,38 @@ export class WorkflowService {
     if (!bank) return { success: false, error: 'الحساب البنكي غير موجود' };
     const bankGl = db.accounts.find(a => a.id === bank.glAccountId);
     if (!bankGl) return { success: false, error: 'الحساب المحاسبي للبنك غير موجود بدليل الحسابات' };
-    const counterAcc = db.accounts.find(a => a.id === params.counterGlAccountId);
+    const counterAcc = params.counterGlAccountId ? db.accounts.find(a => a.id === params.counterGlAccountId) : undefined;
+    if (!params.counterGlAccountId) return { success: false, error: 'الحساب المحاسبي المقابل مطلوب — اختر الحساب اللي الفلوس جاية منه أو رايحة له' };
     if (!counterAcc) return { success: false, error: 'الحساب المقابل غير موجود بدليل الحسابات' };
     if (Number(params.amount) <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' };
 
-    // YZ-11 fix: there was no check at all for withdrawing/transferring more
-    // than the bank actually has — matching the existing, established
-    // non-blocking pattern used for the sales credit-limit check (the
-    // business may have a real overdraft facility, so this warns rather than
-    // blocks, but it no longer stays completely silent).
+    // YZ-53 (تقرير الاختبار 2026-12-06): شاشة البنوك كانت بتسمح بسحب أكبر من
+    // الرصيد (سحب 100 من بنك رصيده 0) وتطلّع الرصيد سالب، بينما نفس العملية
+    // مرفوضة من سند الصرف. بقى السلوك واحد: الافتراضي رفض، والسحب على المكشوف
+    // يحتاج صلاحية اعتماد على البنوك + سبب مكتوب + سجل تدقيق.
     let overdraftWarning: string | undefined;
+    let overdraftApprovedBy: string | undefined;
     if (params.type === 'withdrawal' || params.type === 'bank_fee' || params.type === 'transfer') {
       const resultingBalance = bank.currentBalance - Number(params.amount);
       if (resultingBalance < 0) {
-        overdraftWarning = `تنبيه: رصيد الحساب البنكي "${bank.bankName}" سيصبح سالباً (${resultingBalance.toLocaleString('ar-EG')} ${bank.currency}) بعد هذه الحركة. تم تنفيذ الحركة وفق سياسة النظام.`;
+        const bankLabel = bank.bankName || bank.accountNumber || bank.id;
+        const label = `رصيد الحساب البنكي "${bankLabel}"`;
+        if (!params.allowOverdraft) {
+          return {
+            success: false,
+            error: `${label} هو ${bank.currentBalance.toLocaleString('ar-EG')} ${bank.currency} ولا يكفي لسحب ${Number(params.amount).toLocaleString('ar-EG')} — الحركة هتخلّي الرصيد ${resultingBalance.toLocaleString('ar-EG')}. قلّل المبلغ، أو سجّل الإيداع الأول، أو فعّل «سحب على المكشوف» بسبب مكتوب لو ليك صلاحية الاعتماد.`,
+          };
+        }
+        const overGuard = AuthorizationService.enforce('banks', 'approve', { userId: params.userId, userName: params.userName, isTest: params.isTest });
+        if (!overGuard.allowed) {
+          return { success: false, error: `السحب على المكشوف يحتاج صلاحية «اعتماد» على البنوك — ${overGuard.error || ''}`.trim() };
+        }
+        const reason = (params.overdraftReason || '').trim();
+        if (!reason) {
+          return { success: false, error: 'السحب على المكشوف يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+        }
+        overdraftApprovedBy = overGuard.userName || params.userName || 'غير معروف';
+        overdraftWarning = `تنبيه: رصيد الحساب البنكي "${bankLabel}" بقى سالب (${resultingBalance.toLocaleString('ar-EG')} ${bank.currency}) بسحب على المكشوف معتمد من ${overdraftApprovedBy} — السبب: ${reason}`;
       }
     }
 
@@ -3969,7 +4010,8 @@ export class WorkflowService {
         module: 'إدارة البنوك',
         action: 'create',
         recordId: txId,
-        description: `تسجيل حركة بنكية ${txNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} على ${bank.bankName}`,
+        description: `تسجيل حركة بنكية ${txNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} على ${bank.bankName}`
+          + (overdraftApprovedBy ? ` — سحب على المكشوف معتمد من ${overdraftApprovedBy}، السبب: ${(params.overdraftReason || '').trim()}` : ''),
       });
     });
 

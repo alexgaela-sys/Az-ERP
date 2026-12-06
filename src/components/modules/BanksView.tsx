@@ -32,6 +32,9 @@ export const BanksView: React.FC = () => {
 
   // Form State
   const [txType, setTxType] = useState<'deposit' | 'withdrawal' | 'transfer' | 'bank_fee'>('deposit');
+  // YZ-53: السحب على المكشوف — اختياري، يحتاج سبب واعتماد.
+  const [allowOverdraft, setAllowOverdraft] = useState(false);
+  const [overdraftReason, setOverdraftReason] = useState('');
   const [amount, setAmount] = useState(5000);
   const [reference, setReference] = useState('');
   const [description, setDescription] = useState('');
@@ -225,8 +228,7 @@ export const BanksView: React.FC = () => {
   }, [bankStatementData.closingBalance, glBalance]);
 
   const handleSaveTransaction = () => {
-    if (!currentBank) return;
-    if (amount <= 0) {
+    if (!currentBank) return;    if (amount <= 0) {
       alert('المبلغ يجب أن يكون أكبر من صفر');
       return;
     }
@@ -258,6 +260,8 @@ export const BanksView: React.FC = () => {
       description: description.trim(),
       counterGlAccountId: counterAcc,
       targetBankAccountId: txType === 'transfer' ? targetBankId : undefined,
+      allowOverdraft,
+      overdraftReason: overdraftReason.trim() || undefined,
     });
 
     if (!res.success) {
@@ -272,6 +276,8 @@ export const BanksView: React.FC = () => {
     setDescription('');
     setReference('');
     setAmount(5000);
+    setAllowOverdraft(false);
+    setOverdraftReason('');
   };
 
   const handleExportCSV = () => {
@@ -697,6 +703,34 @@ export const BanksView: React.FC = () => {
                       <option key={a.id} value={a.id}>{a.code} - {a.nameAr}</option>
                     ))}
                   </select>
+                </div>
+              )}
+
+              {(txType === 'withdrawal' || txType === 'transfer' || txType === 'bank_fee') && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowOverdraft}
+                      onChange={(e) => setAllowOverdraft(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-amber-600"
+                    />
+                    <span className="text-[11px] font-bold text-amber-900">
+                      سحب على المكشوف (أكبر من رصيد البنك)
+                      <span className="block font-semibold text-amber-700 mt-0.5">
+                        الافتراضي مرفوض. لو فعّلتها لازم سبب مكتوب، وتحتاج صلاحية «اعتماد» على البنوك، وتتسجل في سجل التدقيق.
+                      </span>
+                    </span>
+                  </label>
+                  {allowOverdraft && (
+                    <input
+                      type="text"
+                      placeholder="سبب السحب على المكشوف (إلزامي)"
+                      value={overdraftReason}
+                      onChange={(e) => setOverdraftReason(e.target.value)}
+                      className="w-full p-2 rounded-lg border border-amber-300 bg-white text-xs"
+                    />
+                  )}
                 </div>
               )}
 
