@@ -13,17 +13,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AuthService } from '../../services/auth';
 import {
   DEMO_DURATION_MS,
+  DEMO_PATH,
   clearDemoStorage,
   formatRemaining,
   readDemoClock,
   writeDemoClock,
 } from '../../services/demoMode';
 import { seedDemoDatabase, DemoSeedReport } from '../../services/demoSeed';
+import { trackDemoEvent } from '../../services/demoAnalytics';
+import { DemoStats } from './DemoStats';
 
 type Phase = 'seeding' | 'ready' | 'expired' | 'failed';
 
 interface Bootstrap {
   phase: Phase;
+  /** True when this page load started a brand-new 60-minute session. */
+  startedFresh?: boolean;
   clock: { startedAt: number; expiresAt: number } | null;
   report?: DemoSeedReport;
   error?: string;
@@ -60,7 +65,7 @@ function bootstrap(): Bootstrap {
     }
     const clock = { startedAt: now, expiresAt: now + DEMO_DURATION_MS };
     writeDemoClock(clock);
-    bootstrapped = { phase: 'ready', clock, report };
+    bootstrapped = { phase: 'ready', clock, report, startedFresh: true };
     return bootstrapped;
   } catch (e) {
     bootstrapped = { phase: 'failed', clock: null, error: e instanceof Error ? e.message : String(e) };
@@ -151,7 +156,10 @@ const ExpiredScreen: React.FC<{ onRestart: () => void }> = ({ onRestart }) => (
 );
 
 export const DemoGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [boot] = useState<Bootstrap>(() => bootstrap());
+  // The owner's private numbers live on their own path, behind a key. Nothing in
+  // the demo links here, and a visitor without the key sees only a prompt.
+  const statsOnly = window.location.pathname.replace(/\/+$/, '').toLowerCase() === `${DEMO_PATH}/stats`;
+  const [boot] = useState<Bootstrap>(() => (statsOnly ? { phase: 'ready', clock: null } : bootstrap()));
   const [phase, setPhase] = useState<Phase>(boot.phase);
   const [remainingMs, setRemainingMs] = useState<number>(() =>
     boot.clock ? Math.max(0, boot.clock.expiresAt - Date.now()) : DEMO_DURATION_MS,
@@ -160,6 +168,15 @@ export const DemoGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   // Tell the stylesheet we are on /demo so the sidebar and sticky header can
   // start below the fixed banner instead of under it.
+  // Visit counting: one 'open' per page load, one 'start' when this load began a
+  // new session. Fire-and-forget, and invisible in the UI.
+  useEffect(() => {
+    if (statsOnly) return;
+    trackDemoEvent('open');
+    if (boot.startedFresh) trackDemoEvent('start');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     document.documentElement.dataset.demoMode = 'true';
     return () => {
@@ -192,6 +209,8 @@ export const DemoGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     bootstrapped = null;
     window.location.reload();
   };
+
+  if (statsOnly) return <DemoStats />;
 
   if (phase === 'expired') return <ExpiredScreen onRestart={restart} />;
 

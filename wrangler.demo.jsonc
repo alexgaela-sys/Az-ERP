@@ -1,0 +1,24 @@
+// Deployment of the demo link: the built SPA (assets) plus the small visit
+// counter Worker in front of it.
+//
+//   npx wrangler d1 create az-erp-demo-counter   (once, then paste the id below)
+//   npx wrangler d1 execute az-erp-demo-counter --file supabase/demo_events.sql --remote
+//   npx wrangler deploy --config wrangler.demo.jsonc
+//   npx wrangler secret put DEMO_STATS_KEY --config wrangler.demo.jsonc
+{
+  "name": "az-erp-demo-preview",
+  "main": "workers/demo-counter.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DEMO_COUNTER",
+      "database_name": "az-erp-demo-counter",
+      "database_id": "PASTE_D1_ID"
+    }
+  ]
+}
