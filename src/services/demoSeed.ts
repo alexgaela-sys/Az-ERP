@@ -41,6 +41,12 @@ function daysAhead(now: Date, days: number): string {
   return daysAgo(now, -days);
 }
 
+/** Arabic-Indic digits, so the neutral demo labels read as Arabic. */
+const AR_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+function arNum(n: number): string {
+  return String(n).split('').map(c => AR_DIGITS[Number(c)] ?? c).join('');
+}
+
 interface CustomerSeed {
   code: string;
   name: string;
@@ -51,16 +57,16 @@ interface CustomerSeed {
 }
 
 const CUSTOMERS: CustomerSeed[] = [
-  { code: 'C-1001', name: 'سوبر ماركت المدينة', type: 'retail', city: 'طنطا', phone: '0100 111 2233', creditLimit: 60000 },
-  { code: 'C-1002', name: 'بقالة النور', type: 'retail', city: 'المحلة الكبرى', phone: '0111 222 3344', creditLimit: 25000 },
-  { code: 'C-1003', name: 'ماركت الأمانة', type: 'retail', city: 'المنصورة', phone: '0122 333 4455', creditLimit: 40000 },
-  { code: 'C-1004', name: 'هايبر الصفا', type: 'retail', city: 'طنطا', phone: '0100 444 5566', creditLimit: 80000 },
-  { code: 'C-2001', name: 'شركة الدلتا للتوزيع', type: 'wholesale', city: 'المحلة الكبرى', phone: '0100 555 6677', creditLimit: 350000 },
-  { code: 'C-2002', name: 'مؤسسة الشرق للتجارة', type: 'wholesale', city: 'الزقازيق', phone: '0111 666 7788', creditLimit: 250000 },
-  { code: 'C-2003', name: 'توزيع النيل التجاري', type: 'wholesale', city: 'كفر الشيخ', phone: '0122 777 8899', creditLimit: 300000 },
-  { code: 'C-2004', name: 'الأخوة للتوزيع', type: 'wholesale', city: 'دمنهور', phone: '0100 888 9900', creditLimit: 180000 },
-  { code: 'C-3001', name: 'Gulf Snacks Trading FZE', type: 'export', city: 'دبي - الإمارات', phone: '+971 50 123 4567', creditLimit: 150000 },
-  { code: 'C-3002', name: 'Al Noor Foodstuff LLC', type: 'export', city: 'جدة - السعودية', phone: '+966 55 987 6543', creditLimit: 120000 },
+  { code: 'C-1001', name: 'سوبر ماركت ١', type: 'retail', city: 'طنطا', phone: '0100 000 0001', creditLimit: 60000 },
+  { code: 'C-1002', name: 'بقالة ٢', type: 'retail', city: 'المحلة الكبرى', phone: '0100 000 0002', creditLimit: 25000 },
+  { code: 'C-1003', name: 'ماركت ٣', type: 'retail', city: 'المنصورة', phone: '0100 000 0003', creditLimit: 40000 },
+  { code: 'C-1004', name: 'هايبر ٤', type: 'retail', city: 'طنطا', phone: '0100 000 0004', creditLimit: 80000 },
+  { code: 'C-2001', name: 'موزع جملة ١', type: 'wholesale', city: 'المحلة الكبرى', phone: '0100 000 0005', creditLimit: 350000 },
+  { code: 'C-2002', name: 'موزع جملة ٢', type: 'wholesale', city: 'الزقازيق', phone: '0100 000 0006', creditLimit: 250000 },
+  { code: 'C-2003', name: 'موزع جملة ٣', type: 'wholesale', city: 'كفر الشيخ', phone: '0100 000 0007', creditLimit: 300000 },
+  { code: 'C-2004', name: 'موزع جملة ٤', type: 'wholesale', city: 'دمنهور', phone: '0100 000 0008', creditLimit: 180000 },
+  { code: 'C-3001', name: 'عميل تصدير ١', type: 'export', city: 'دبي - الإمارات', phone: '+971 50 000 0001', creditLimit: 150000 },
+  { code: 'C-3002', name: 'عميل تصدير ٢', type: 'export', city: 'جدة - السعودية', phone: '+966 55 000 0002', creditLimit: 120000 },
 ];
 
 interface SupplierSeed {
@@ -70,11 +76,11 @@ interface SupplierSeed {
 }
 
 const SUPPLIERS: SupplierSeed[] = [
-  { code: 'S-1001', name: 'المراعي الخضراء للذرة', phone: '0100 321 4455' },
-  { code: 'S-1002', name: 'مصنع الزيوت المتحد', phone: '0111 432 5566' },
-  { code: 'S-1003', name: 'الشرق للتوابل والصوص', phone: '0122 543 6677' },
-  { code: 'S-1004', name: 'رويال كرتون للتعبئة', phone: '0100 654 7788' },
-  { code: 'S-1005', name: 'بلانكو للبلاستيك', phone: '0111 765 8899' },
+  { code: 'S-1001', name: 'مورد خامات ١', phone: '0100 000 0011' },
+  { code: 'S-1002', name: 'مورد خامات ٢', phone: '0100 000 0012' },
+  { code: 'S-1003', name: 'مورد مستلزمات ١', phone: '0100 000 0013' },
+  { code: 'S-1004', name: 'مورد تعبئة ١', phone: '0100 000 0014' },
+  { code: 'S-1005', name: 'مورد تعبئة ٢', phone: '0100 000 0015' },
 ];
 
 interface PurchaseLine {
@@ -138,18 +144,97 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   // ---------------------------------------------------------------- reset
   erpDb.restore(createDemoManufacturingDatabase());
 
+  // ------------------------------------------------------- neutral catalog
+  // The catalog that ships with the app is the factory's real product line: its
+  // products, its materials, its packaging and the ratios between them. The demo
+  // link is public, so none of that may be readable on screen. Every item is
+  // renamed to a neutral placeholder — ids, units and tracking flags stay, so the
+  // engines and the screens keep working — and the BOM quantities are rescaled so
+  // the real mixing ratios cannot be read off the production screens either.
+  const neutralCount = { items: 0, boms: 0, lines: 0 };
+  erpDb.mutate(d => {
+    const label: Record<string, string> = {
+      raw_material: 'خام',
+      packaging_material: 'تغليف',
+      finished_product: 'منتج نهائي',
+    };
+    const codePrefix: Record<string, string> = {
+      raw_material: 'RM',
+      packaging_material: 'PK',
+      finished_product: 'FG',
+    };
+    const seen: Record<string, number> = {};
+    const codeById = new Map<string, string>();
+    const nameById = new Map<string, string>();
+    for (const item of d.items) {
+      const kind = label[item.itemType] ? item.itemType : 'raw_material';
+      seen[kind] = (seen[kind] || 0) + 1;
+      const n = seen[kind];
+      item.code = `${codePrefix[kind]}-${String(n).padStart(3, '0')}`;
+      item.nameAr = `${label[kind]} ${arNum(n)}`;
+      item.nameEn = `${kind.replace(/_/g, ' ')} ${n}`;
+      item.barcode = '';
+      // 'Single' / 'Duo' is a packaging format, not a product name, so it stays.
+      // The flavour is the sauce printed on the pack, so it becomes a placeholder.
+      item.flavor = item.itemType === 'finished_product' ? `نوع ${arNum(n)}` : undefined;
+      codeById.set(item.id, item.code);
+      nameById.set(item.id, item.nameAr);
+    }
+    for (const bom of d.boms) {
+      const productId = bom.productId || bom.finishedItemId || '';
+      const productCode = codeById.get(productId);
+      const productName = nameById.get(productId);
+      if (productCode) bom.bomNumber = `BOM-${productCode}-V1`;
+      if (productName) bom.nameAr = `قائمة مواد ${productName}`;
+      bom.notes = '';
+    }
+    // A flat 0.55 scale keeps every line positive while the quantities no longer
+    // match the factory's own recipe.
+    for (const line of d.bomLines) {
+      line.quantityRequired = Math.max(0.001, Math.round(line.quantityRequired * 0.55 * 1000) / 1000);
+      line.wastePercentage = 2;
+    }
+    // The shipped supplier and rep lists carry real trading names as well.
+    d.suppliers.forEach((supplier, i) => {
+      supplier.name = `مورد ${arNum(i + 1)}`;
+      supplier.code = `SUP-${String(i + 1).padStart(3, '0')}`;
+      supplier.taxNumber = '';
+      supplier.contactPerson = '';
+      supplier.phone = '';
+    });
+    // A couple of shipped accounts name a real bank.
+    for (const account of d.accounts) {
+      if (account.nameAr.includes('الخليجية')) {
+        account.nameAr = 'قرض استثمار - بنك تجريبي';
+        account.nameEn = 'Investment Loan - Demo Bank';
+      }
+    }
+    d.salesReps.forEach((rep, i) => {
+      rep.name = `مندوب مبيعات ${arNum(i + 1)}`;
+      rep.code = `REP-${String(i + 1).padStart(3, '0')}`;
+      rep.phone = '';
+    });
+    neutralCount.items = d.items.length;
+    neutralCount.boms = d.boms.length;
+    neutralCount.lines = d.bomLines.length;
+  });
+  steps.push({
+    step: `أسماء محايدة (${neutralCount.items} صنف، ${neutralCount.lines} سطر خلطة)`,
+    ok: true,
+  });
+
   // ------------------------------------------------------ company & master
   erpDb.mutate(d => {
     d.company = {
       ...d.company,
-      code: 'NF-01',
-      nameAr: 'مصنع النيل للصناعات الغذائية',
-      nameEn: 'Nile Foods Industries',
-      taxNumber: '512-345-678',
-      commercialRegister: '12845 طنطا',
-      address: 'المنطقة الصناعية الثانية - طنطا - الغربية',
-      phone: '0100 123 4567',
-      email: 'info@nile-foods.example',
+      code: 'DM-01',
+      nameAr: 'شركة المثال للصناعات الغذائية',
+      nameEn: 'Example Foods Industries',
+      taxNumber: '000-000-000',
+      commercialRegister: '00000 - القاهرة',
+      address: 'المنطقة الصناعية - القاهرة',
+      phone: '0100 000 0000',
+      email: 'info@example.com',
       website: '',
       contactName: 'أحمد المصري',
       contactPhone: '0100 123 4567',
@@ -161,7 +246,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
         username: 'admin',
         password: 'demo-2026',
         name: 'أحمد المصري',
-        email: 'admin@nile-foods.example',
+        email: 'admin@example.com',
         role: 'Super Admin',
         active: true,
         createdAt: new Date(now.getTime() - 400 * 86400000).toISOString(),
@@ -170,9 +255,9 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     d.bankAccounts = [
       {
         id: 'bank-1',
-        bankName: 'البنك الأهلي المصري',
-        accountNumber: '1002 3456 7890 1234',
-        branch: 'فرع طنطا الرئيسي',
+        bankName: 'البنك التجريبي أ',
+        accountNumber: '0000 0000 0000 0001',
+        branch: 'الفرع الرئيسي',
         currency: 'EGP',
         currentBalance: 0,
         glAccountId: 'acc-1102',
@@ -180,9 +265,9 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       },
       {
         id: 'bank-2',
-        bankName: 'بنك مصر - حساب التصدير',
-        accountNumber: '2003 4567 8901 2345',
-        branch: 'فرع طنطا',
+        bankName: 'البنك التجريبي ب - حساب التصدير',
+        accountNumber: '0000 0000 0000 0002',
+        branch: 'فرع التصدير',
         currency: 'USD',
         currentBalance: 0,
         glAccountId: 'acc-1103',
@@ -245,7 +330,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       username: u.username,
       password: 'demo-2026',
       name: u.name,
-      email: `${u.username}@nile-foods.example`,
+      email: `${u.username}@example.com`,
       role: u.role,
       ...ACTOR,
     });
@@ -348,8 +433,8 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       reference: 'PUR-2026-1101',
       method: 'credit',
       lines: [
-        { itemId: 'item-raw-corn', qty: 22000, unitId: 'unit-kg', price: 19.5, batch: 'CORN-2610', prod: daysAgo(now, 75), exp: daysAhead(now, 300), vat: 0 },
-        { itemId: 'item-raw-chip', qty: 27000, unitId: 'unit-kg', price: 42, batch: 'CHIP-2610', prod: daysAgo(now, 70), exp: daysAhead(now, 240), vat: 0.14 },
+        { itemId: 'item-raw-corn', qty: 22000, unitId: 'unit-kg', price: 19.5, batch: 'B-0001', prod: daysAgo(now, 75), exp: daysAhead(now, 300), vat: 0 },
+        { itemId: 'item-raw-chip', qty: 27000, unitId: 'unit-kg', price: 42, batch: 'B-0002', prod: daysAgo(now, 70), exp: daysAhead(now, 240), vat: 0.14 },
       ],
     },
     {
@@ -358,8 +443,8 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       reference: 'PUR-2026-1102',
       method: 'credit',
       lines: [
-        { itemId: 'item-raw-oil', qty: 8000, unitId: 'unit-kg', price: 68, batch: 'OIL-2610', prod: daysAgo(now, 62), exp: daysAhead(now, 270), vat: 0 },
-        { itemId: 'item-raw-corn', qty: 14000, unitId: 'unit-kg', price: 20.1, batch: 'CORN-2611', prod: daysAgo(now, 60), exp: daysAhead(now, 290), vat: 0 },
+        { itemId: 'item-raw-oil', qty: 8000, unitId: 'unit-kg', price: 68, batch: 'B-0003', prod: daysAgo(now, 62), exp: daysAhead(now, 270), vat: 0 },
+        { itemId: 'item-raw-corn', qty: 14000, unitId: 'unit-kg', price: 20.1, batch: 'B-0004', prod: daysAgo(now, 60), exp: daysAhead(now, 290), vat: 0 },
       ],
     },
     {
@@ -368,11 +453,11 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       reference: 'PUR-2026-1103',
       method: 'bank_transfer',
       lines: [
-        { itemId: 'item-raw-chip', qty: 22000, unitId: 'unit-kg', price: 43.5, batch: 'CHIP-2611', prod: daysAgo(now, 52), exp: daysAhead(now, 230), vat: 0.14 },
-        { itemId: 'item-raw-flavor-sweet-chili', qty: 24000, unitId: 'unit-piece', price: 2.1, batch: 'FLV-2610', prod: daysAgo(now, 55), exp: daysAhead(now, 330), vat: 0.14 },
-        { itemId: 'item-raw-flavor-smokey-burger', qty: 9000, unitId: 'unit-piece', price: 2.4, batch: 'FLV-2611', prod: daysAgo(now, 55), exp: daysAhead(now, 330), vat: 0.14 },
-        { itemId: 'item-raw-flavor-honey-bbq', qty: 20000, unitId: 'unit-piece', price: 2.3, batch: 'FLV-2612', prod: daysAgo(now, 54), exp: daysAhead(now, 330), vat: 0.14 },
-        { itemId: 'item-raw-flavor-spicy-grilled', qty: 9000, unitId: 'unit-piece', price: 2.2, batch: 'FLV-2613', prod: daysAgo(now, 54), exp: daysAhead(now, 330), vat: 0.14 },
+        { itemId: 'item-raw-chip', qty: 22000, unitId: 'unit-kg', price: 43.5, batch: 'B-0005', prod: daysAgo(now, 52), exp: daysAhead(now, 230), vat: 0.14 },
+        { itemId: 'item-raw-flavor-sweet-chili', qty: 24000, unitId: 'unit-piece', price: 2.1, batch: 'B-0006', prod: daysAgo(now, 55), exp: daysAhead(now, 330), vat: 0.14 },
+        { itemId: 'item-raw-flavor-smokey-burger', qty: 9000, unitId: 'unit-piece', price: 2.4, batch: 'B-0007', prod: daysAgo(now, 55), exp: daysAhead(now, 330), vat: 0.14 },
+        { itemId: 'item-raw-flavor-honey-bbq', qty: 20000, unitId: 'unit-piece', price: 2.3, batch: 'B-0008', prod: daysAgo(now, 54), exp: daysAhead(now, 330), vat: 0.14 },
+        { itemId: 'item-raw-flavor-spicy-grilled', qty: 9000, unitId: 'unit-piece', price: 2.2, batch: 'B-0009', prod: daysAgo(now, 54), exp: daysAhead(now, 330), vat: 0.14 },
       ],
     },
     {
@@ -381,7 +466,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       reference: 'PUR-2026-1104',
       method: 'credit',
       lines: [
-        { itemId: 'item-pkg-film', qty: 260, unitId: 'unit-roll', price: 1250, batch: 'FILM-2610', prod: daysAgo(now, 50), exp: '', vat: 0.14 },
+        { itemId: 'item-pkg-film', qty: 260, unitId: 'unit-roll', price: 1250, batch: 'B-0010', prod: daysAgo(now, 50), exp: '', vat: 0.14 },
         { itemId: 'item-pkg-kraft-single', qty: 2400, unitId: 'unit-piece', price: 6.5, batch: '', prod: '', exp: '', vat: 0.14 },
         { itemId: 'item-pkg-kraft-duo', qty: 2800, unitId: 'unit-piece', price: 8.2, batch: '', prod: '', exp: '', vat: 0.14 },
         { itemId: 'item-pkg-carton', qty: 6000, unitId: 'unit-piece', price: 6.5, batch: '', prod: '', exp: '', vat: 0.14 },
@@ -416,8 +501,8 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       reference: 'PUR-2026-1107',
       method: 'credit',
       lines: [
-        { itemId: 'item-raw-corn', qty: 6000, unitId: 'unit-kg', price: 20.25, batch: 'CORN-2612', prod: daysAgo(now, 20), exp: daysAhead(now, 300), vat: 0 },
-        { itemId: 'item-raw-chip', qty: 6000, unitId: 'unit-kg', price: 44, batch: 'CHIP-2612', prod: daysAgo(now, 20), exp: daysAhead(now, 230), vat: 0.14 },
+        { itemId: 'item-raw-corn', qty: 6000, unitId: 'unit-kg', price: 20.25, batch: 'B-0011', prod: daysAgo(now, 20), exp: daysAhead(now, 300), vat: 0 },
+        { itemId: 'item-raw-chip', qty: 6000, unitId: 'unit-kg', price: 44, batch: 'B-0012', prod: daysAgo(now, 20), exp: daysAhead(now, 230), vat: 0.14 },
       ],
     },
   ];
@@ -710,6 +795,30 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     ...ACTOR,
   });
   steps.push({ step: 'إيداع بنكي', ok: deposit.success, error: deposit.error });
+
+  // ------------------------------------------------ neutral internal ids
+  // Item ids still spell the material names ('item-raw-corn'), and the browser's
+  // storage is readable by anyone. Remap them to opaque numbers in one pass:
+  // every reference in the database is an exact id string, so a single walk keeps
+  // the whole demo consistent.
+  erpDb.mutate(d => {
+    const idMap = new Map<string, string>();
+    d.items.forEach((item, i) => idMap.set(item.id, `item-${String(i + 1).padStart(3, '0')}`));
+    const swap = (node: unknown): void => {
+      if (!node || typeof node !== 'object') return;
+      const record = node as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        const value = record[key];
+        if (typeof value === 'string') {
+          const mapped = idMap.get(value);
+          if (mapped) record[key] = mapped;
+        } else if (value && typeof value === 'object') {
+          swap(value);
+        }
+      }
+    };
+    swap(d);
+  });
 
   // ----------------------------------------------------------------- counts
   const snap = erpDb.getSnapshot();
