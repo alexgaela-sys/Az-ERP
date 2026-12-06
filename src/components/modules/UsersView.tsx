@@ -112,6 +112,7 @@ export const UsersView: React.FC = () => {
       name,
       email,
       role,
+      mustChangePassword: true,
       userId: 'usr-admin',
       userName: 'المشرف العام (Admin)',
     });
@@ -123,16 +124,20 @@ export const UsersView: React.FC = () => {
     setShowAddModal(false);
     setName('');
     setUsername('');
-    setPassword('');
     setEmail('');
-    setSavedMsg(`تم إنشاء المستخدم ${name} بنجاح.`);
+    setSavedMsg(`تم إنشاء المستخدم ${name} بكلمة سر مؤقتة — لازم يغيّرها أول دخول.`);
+    setIssuedTemp({ username: username.trim().toLowerCase(), password });
+    setPassword('');
   };
 
   // ---- cloud-only account actions ----
   // In-app password dialog instead of window.prompt (report bug 7 / rec. 6):
   // the browser prompt closed itself before anything could be typed, and a
   // password typed into a native prompt can end up in the browser's history.
-  const [pwDialog, setPwDialog] = useState<{ mode: 'create' | 'reset'; user: User } | null>(null);
+  const [pwDialog, setPwDialog] = useState<{ mode: 'create' | 'reset' | 'temp'; user: User } | null>(null);
+  // YZ-68 (بند 15): كلمة السر المؤقتة بتتعرض مرة واحدة للمسؤول عشان يسلّمها.
+  const [issuedTemp, setIssuedTemp] = useState<{ username: string; password: string } | null>(null);
+  const [copyMsg, setCopyMsg] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
 
@@ -151,6 +156,31 @@ export const UsersView: React.FC = () => {
     setPwBusy(false);
     if (!res.success) { setPwError(res.error || 'تعذر ربط الحساب'); return; }
     setPwDialog(null);
+  };
+
+  const generateTempPassword = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const bytes = new Uint32Array(12);
+    (typeof crypto !== 'undefined' && crypto.getRandomValues ? crypto.getRandomValues(bytes) : bytes.map(() => Math.floor(Math.random() * 4294967296)));
+    const body = Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
+    return `Yz-${body}`;
+  };
+
+  const issueTempPassword = (u: User) => { setPwError(null); setPwDialog({ mode: 'temp', user: u }); };
+
+  const runSetTempPassword = async (u: User, pw: string) => {
+    const session = AuthService.getCurrentSession();
+    if (u.authUserId) {
+      const r = await callAdminUsers({ action: 'set_password', user_id: u.authUserId, password: pw });
+      if (!r.ok) { setPwError(r.messageAr); return; }
+      // الحساب السحابي: الكلمة على السيرفر، والعلامة المحلية مش بتنطبق عليه.
+      void session;
+    } else {
+      const res = MasterDataService.setTemporaryPassword(u.id, pw, { userId: session?.user.id, userName: session?.user.name });
+      if (!res.success) { setPwError(res.error || 'تعذر إصدار كلمة السر المؤقتة'); return; }
+    }
+    setPwDialog(null);
+    setIssuedTemp({ username: u.username, password: pw });
   };
 
   const runResetPassword = async (u: User, pw: string) => {
@@ -188,6 +218,7 @@ export const UsersView: React.FC = () => {
     if (value.length < 6) { setPwError('كلمة المرور يجب أن تكون 6 أحرف فأكثر.'); return; }
     setPwError(null);
     if (pwDialog.mode === 'create') void runCreateLogin(pwDialog.user, value);
+    else if (pwDialog.mode === 'temp') void runSetTempPassword(pwDialog.user, value);
     else void runResetPassword(pwDialog.user, value);
   };
 
@@ -331,7 +362,14 @@ export const UsersView: React.FC = () => {
                     </div>
                   </div>
                 </td>
-                <td className="p-3.5 font-mono font-bold text-slate-800">@{u.username}</td>
+                <td className="p-3.5 font-mono font-bold text-slate-800">
+                  @{u.username}
+                  {u.mustChangePassword && (
+                    <span className="block mt-0.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold w-fit" title={u.tempPasswordIssuedAt ? `صدرت: ${u.tempPasswordIssuedAt.replace('T', ' ').substring(0, 16)}` : ''}>
+                      كلمة سر مؤقتة
+                    </span>
+                  )}
+                </td>
                 <td className="p-3.5 font-mono text-slate-500">
                   <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px]">
                     {CLOUD_STORAGE_MODE ? (u.authUserId ? 'مفعّل' : 'بدون حساب') : u.password ? '•••••' : '—'}
@@ -392,6 +430,16 @@ export const UsersView: React.FC = () => {
                         title="إنشاء حساب دخول"
                       >
                         <Plus className="w-4 h-4" />
+                      </button>
+                    )}
+                    {u.id !== 'usr-admin' && u.username !== 'admin' && (
+                      <button
+                        onClick={() => issueTempPassword(u)}
+                        disabled={busy}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-amber-700 hover:bg-amber-50 transition cursor-pointer disabled:opacity-40"
+                        title="إصدار كلمة سر مؤقتة (لازم تتغير أول دخول)"
+                      >
+                        <KeyRound className="w-4 h-4" />
                       </button>
                     )}
                     {CLOUD_STORAGE_MODE && u.authUserId && (
@@ -567,14 +615,27 @@ export const UsersView: React.FC = () => {
               )}
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">كلمة المرور (Password) — إجبارية، 6 أحرف فأكثر</label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••"
-                  className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
-                />
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  كلمة المرور المؤقتة (Password) — إجبارية، 6 أحرف فأكثر
+                  <span className="block text-[10px] font-medium text-slate-500 mt-0.5">المستخدم بيغيّرها أول دخول، فمش هتتعرض تاني بعد ما تحفظ.</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="flex-1 p-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPassword(generateTempPassword())}
+                    className="px-2.5 py-2.5 rounded-xl bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+                    title="توليد كلمة سر مؤقتة عشوائية"
+                  >
+                    توليد
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -623,19 +684,51 @@ export const UsersView: React.FC = () => {
         </div>
       )}
 
+      {issuedTemp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">كلمة السر المؤقتة</h3>
+              <button onClick={() => { setIssuedTemp(null); setCopyMsg(null); }} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <p className="text-[11px] text-slate-600">سلّم الكلمة دي للمستخدم @{issuedTemp.username}. هتتعرض مرة واحدة بس، ولازم يغيّرها أول دخول.</p>
+            <div className="rounded-xl bg-slate-900 text-amber-300 font-mono text-center text-lg font-black py-3 tracking-widest select-all">
+              {issuedTemp.password}
+            </div>
+            {copyMsg && <div className="text-[11px] font-bold text-emerald-700">{copyMsg}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                onClick={() => {
+                  try {
+                    void navigator.clipboard?.writeText(issuedTemp.password);
+                    setCopyMsg('اتنسخت.');
+                  } catch (e) { setCopyMsg('انسخها يدويًا من فوق.'); }
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+              >
+                نسخ
+              </button>
+              <button onClick={() => { setIssuedTemp(null); setCopyMsg(null); }} className="px-5 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs">تم</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <PromptDialog
         open={!!pwDialog}
-        title={pwDialog?.mode === 'create' ? 'إنشاء حساب دخول' : 'تعيين كلمة مرور جديدة'}
+        title={pwDialog?.mode === 'create' ? 'إنشاء حساب دخول' : pwDialog?.mode === 'temp' ? 'إصدار كلمة سر مؤقتة' : 'تعيين كلمة مرور جديدة'}
         description={
           pwDialog?.mode === 'create'
             ? `سيُنشأ حساب دخول على السيرفر للبريد ${pwDialog?.user.email || ''} ويُربط بهذا المستخدم.`
-            : `سيتم تغيير كلمة مرور الدخول للمستخدم ${pwDialog?.user.name || ''} (${pwDialog?.user.email || ''}).`
+            : pwDialog?.mode === 'temp'
+              ? `كلمة سر مؤقتة للمستخدم ${pwDialog?.user.name || ''} (@${pwDialog?.user.username || ''}) — هتتعرض لك مرة واحدة، والمستخدم لازم يغيّرها أول دخول.`
+              : `سيتم تغيير كلمة مرور الدخول للمستخدم ${pwDialog?.user.name || ''} (${pwDialog?.user.email || ''}).`
         }
         label="كلمة المرور الجديدة"
-        inputType="password"
+        inputType="text"
         required
         placeholder="6 أحرف فأكثر"
-        confirmLabel={pwDialog?.mode === 'create' ? 'إنشاء الحساب' : 'تعيين كلمة المرور'}
+        confirmLabel={pwDialog?.mode === 'create' ? 'إنشاء الحساب' : pwDialog?.mode === 'temp' ? 'إصدار الكلمة المؤقتة' : 'تعيين كلمة المرور'}
         error={pwError}
         busy={pwBusy}
         onSubmit={submitPassword}

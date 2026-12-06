@@ -280,6 +280,58 @@ export class AuthService {
   }
 
   /**
+   * YZ-68 (بند 15): المستخدم بيدخل بكلمة سر مؤقتة، فلازم يغيّرها قبل ما يشتغل.
+   * التحقق هنا مش شكلي: لازم يعرف الكلمة المؤقتة الحالية، والجديدة 8 أحرف على
+   * الأقل ومختلفة عنها، والعلامة بتتشال بعد النجاح بس — ومفيش أي طريقة تتخطى
+   * الخطوة دي من غير ما الكلمة تتغير فعلاً.
+   */
+  public static changeTemporaryPassword(params: {
+    userId: string;
+    currentPassword: string;
+    newPassword: string;
+  }): { success: boolean; error?: string; user?: User } {
+    const current = (params.currentPassword || '').trim();
+    const next = (params.newPassword || '').trim();
+    if (!current) return { success: false, error: 'اكتب كلمة السر المؤقتة اللي دخلت بيها' };
+    if (next.length < 8) return { success: false, error: 'كلمة السر الجديدة لازم تكون 8 أحرف على الأقل' };
+    if (next === current) return { success: false, error: 'كلمة السر الجديدة لازم تكون مختلفة عن المؤقتة' };
+
+    const db = erpDb.getSnapshot();
+    const target = db.users.find(u => u.id === params.userId);
+    if (!target) return { success: false, error: 'المستخدم غير موجود' };
+    if (target.authUserId) return { success: false, error: 'المستخدم ده بيدخل بحساب سحابي — كلمة السر بتتغير من حساب الدخول على السيرفر' };
+    if (!target.mustChangePassword) return { success: false, error: 'المستخدم ده مش مطلوب منه تغيير كلمة السر' };
+    if (!target.password || target.password !== current) return { success: false, error: 'كلمة السر المؤقتة غير صحيحة' };
+
+    const nowIso = new Date().toISOString();
+    erpDb.mutate(draft => {
+      const u = draft.users.find(x => x.id === params.userId);
+      if (!u) return;
+      u.password = next;
+      delete u.mustChangePassword;
+      delete u.tempPasswordIssuedAt;
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: nowIso,
+        userId: u.id,
+        userName: u.name,
+        module: 'الأمان والدخول',
+        action: 'edit',
+        recordId: u.id,
+        description: `المستخدم ${u.username} غيّر كلمة السر المؤقتة بعد أول دخول`,
+      });
+    });
+
+    const updated = erpDb.getSnapshot().users.find(u => u.id === params.userId) || target;
+    // Keep the open session in step so the app never re-asks for the same change.
+    const session = this.getCurrentSession();
+    if (session && session.user.id === params.userId) {
+      persistSession({ ...session, user: { ...session.user, ...updated } });
+    }
+    return { success: true, user: updated };
+  }
+
+  /**
    * Change password for a user
    */
   public static changePassword(userId: string, newPassword: string, modifiedBy: string): { success: boolean; error?: string } {

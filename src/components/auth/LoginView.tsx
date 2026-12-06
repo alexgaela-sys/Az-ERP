@@ -16,6 +16,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  // YZ-68 (بند 15): الدخول بكلمة سر مؤقتة بيفتح خطوة تغيير إلزامية قبل النظام.
+  const [pendingUser, setPendingUser] = useState<User | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,6 +31,10 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
       setIsLoading(false);
 
       if (result.success && result.session) {
+        if (result.session.user.mustChangePassword) {
+          setPendingUser(result.session.user);
+          return;
+        }
         onLoginSuccess(result.session.user);
       } else {
         setErrorMsg(result.messageAr || 'تعذر تسجيل الدخول، يرجى التحقق من البيانات');
@@ -92,6 +100,42 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
+          {pendingUser ? (
+            <div className="space-y-4">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-start gap-2">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <span>دخلت بكلمة سر مؤقتة. لازم تغيّرها قبل ما تشتغل على النظام — 8 أحرف على الأقل، ومختلفة عن المؤقتة.</span>
+              </div>
+              <div className="space-y-1.5">
+                <label className="field-label">كلمة السر المؤقتة الحالية</label>
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="field-input font-mono" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="field-label">كلمة السر الجديدة</label>
+                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="field-input font-mono" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="field-label">تأكيد كلمة السر الجديدة</label>
+                <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="field-input font-mono" />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  if (newPassword !== confirmPassword) { setErrorMsg('كلمة السر الجديدة وتأكيدها مش متطابقين'); return; }
+                  const res = AuthService.changeTemporaryPassword({ userId: pendingUser.id, currentPassword: password, newPassword });
+                  if (!res.success || !res.user) { setErrorMsg(res.error || 'تعذر تغيير كلمة السر'); return; }
+                  const user = res.user;
+                  setPendingUser(null); setNewPassword(''); setConfirmPassword('');
+                  onLoginSuccess(user);
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-brand-500 hover:bg-brand-600 text-white font-black text-sm shadow-brand active:scale-[0.99] transition flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>تغيير كلمة السر والدخول</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Username */}
             <div className="space-y-1.5">
@@ -149,6 +193,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
               )}
             </button>
           </form>
+          )}
         </div>
       </div>
     </div>

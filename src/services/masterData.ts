@@ -641,6 +641,8 @@ export class MasterDataService {
     username: string; password: string; name: string; email?: string; role: RoleName;
     /** Cloud mode: the user signs in with this Supabase account, so no password is kept in the ERP. */
     authUserId?: string;
+    /** YZ-68: كلمة السر دي مؤقتة — المستخدم يغيّرها أول دخول (الافتراضي: أيوه). */
+    mustChangePassword?: boolean;
     userId?: string; userName?: string; isTest?: boolean;
   }): { success: boolean; user?: User; error?: string } {
     const g = guard({ module: 'users', action: 'create' }, params);
@@ -671,6 +673,8 @@ export class MasterDataService {
       email: (params.email || '').trim().toLowerCase(),
       role: params.role,
       active: true,
+      // حساب سحابي بيدخل بكلمة السر على السيرفر — العلامة دي للدخول المحلي بس.
+      ...(params.authUserId || params.mustChangePassword === false ? {} : { mustChangePassword: true, tempPasswordIssuedAt: new Date().toISOString() }),
       createdAt: new Date().toISOString(),
     };
 
@@ -681,11 +685,72 @@ export class MasterDataService {
         timestamp: new Date().toISOString(),
         userId: g.userId, userName: g.userName,
         module: 'المستخدمون والصلاحيات', action: 'create', recordId: user.id,
-        description: `إنشاء مستخدم جديد ${user.username} (${user.role}) بواسطة ${g.userName}`,
+        description: `إنشاء مستخدم جديد ${user.username} (${user.role}) بواسطة ${g.userName}${user.mustChangePassword ? ' — بكلمة سر مؤقتة لازم تتغير أول دخول' : ''}`,
       });
     });
 
     return { success: true, user };
+  }
+
+  /**
+   * YZ-68 (بند 15): علامة «لازم يغيّر كلمة السر أول دخول» من غير ما نلمس الكلمة
+   * نفسها — للحسابات السحابية اللي كلمتها على السيرفر.
+   */
+  public static requirePasswordChange(userId: string, options?: GuardOptions): { success: boolean; error?: string } {
+    const g = guard({ module: 'users', action: 'edit' }, options);
+    if (!g.allowed) return { success: false, error: g.error };
+    const existing = erpDb.getSnapshot().users.find(u => u.id === userId);
+    if (!existing) return { success: false, error: 'المستخدم غير موجود' };
+    if (existing.authUserId) {
+      return { success: false, error: 'المستخدم ده بيدخل بحساب سحابي — كلمة السر بتتغير على السيرفر، مش هنا' };
+    }
+    erpDb.mutate(draft => {
+      const u = draft.users.find(x => x.id === userId);
+      if (!u) return;
+      u.mustChangePassword = true;
+      u.tempPasswordIssuedAt = new Date().toISOString();
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'المستخدمون والصلاحيات', action: 'edit', recordId: userId,
+        description: `طلب تغيير كلمة السر عند أول دخول للمستخدم ${existing.username} بواسطة ${g.userName}`,
+      });
+    });
+    return { success: true };
+  }
+
+  /**
+   * YZ-68 (بند 15): المسؤول بيصدر كلمة سر مؤقتة لمستخدم موجود — بتتخزن، وعلامة
+   * «لازم تتغير» بتتنصب تاني، والقيمة نفسها مش بتتكتب في سجل التدقيق.
+   */
+  public static setTemporaryPassword(userId: string, tempPassword: string, options?: GuardOptions): { success: boolean; error?: string } {
+    const g = guard({ module: 'users', action: 'edit' }, options);
+    if (!g.allowed) return { success: false, error: g.error };
+    const pw = (tempPassword || '').trim();
+    if (pw.length < 6) return { success: false, error: 'كلمة السر المؤقتة يجب ألا تقل عن 6 أحرف' };
+
+    const existing = erpDb.getSnapshot().users.find(u => u.id === userId);
+    if (!existing) return { success: false, error: 'المستخدم غير موجود' };
+    if (existing.authUserId) {
+      return { success: false, error: 'المستخدم ده بيدخل بحساب سحابي — غيّر كلمة السر من حساب الدخول على السيرفر' };
+    }
+
+    erpDb.mutate(draft => {
+      const u = draft.users.find(x => x.id === userId);
+      if (!u) return;
+      u.password = pw;
+      u.mustChangePassword = true;
+      u.tempPasswordIssuedAt = new Date().toISOString();
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'المستخدمون والصلاحيات', action: 'edit', recordId: userId,
+        description: `إصدار كلمة سر مؤقتة للمستخدم ${existing.username} بواسطة ${g.userName} — لازم يغيّرها أول دخول`,
+      });
+    });
+    return { success: true };
   }
 
   /** Cloud mode: attach a Supabase sign-in account to an ERP user that has none (e.g. imported from the old system). */

@@ -21,6 +21,13 @@ export interface User {
   id: string;
   username: string;
   password?: string;
+  /**
+   * YZ-68 (بند 15): كلمة السر اللي المسؤول سلّمها مؤقتة — المستخدم لازم يغيّرها
+   * قبل ما يشتغل على النظام، والعلامة دي بتتشال بعد التغيير بس.
+   */
+  mustChangePassword?: boolean;
+  /** تاريخ إصدار كلمة السر المؤقتة (للمراجعة). */
+  tempPasswordIssuedAt?: string;
   name: string;
   email: string;
   phone?: string;
