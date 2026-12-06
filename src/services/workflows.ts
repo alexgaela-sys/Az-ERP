@@ -3417,6 +3417,19 @@ export class WorkflowService {
     const customer = db.customers.find(c => c.id === params.customerId);
     if (!customer) return { success: false, error: 'عميل التصدير غير مسجل بالنظام' };
 
+    // EXPORT REPORT: a shipment with no linked export invoice leaves the revenue
+    // (4103) and the receivable (1106) unposted — the goods leave on paper with
+    // nothing behind them, and collecting the shipment later credits 1106 with no
+    // receivable to settle. The invoice is mandatory now, not optional.
+    if (!params.salesInvoiceId) {
+      return {
+        success: false,
+        error:
+          'لا يمكن إنشاء شحنة تصدير بدون فاتورة تصدير: اعمل فاتورة بيع بقناة «تصدير» بالدولار أولًا ثم اربط الشحنة بيها — ' +
+          'الفاتورة هي اللي بترحّل الإيراد (4103) ومديونية عميل التصدير (1106) وتكلفة المبيعات.',
+      };
+    }
+
     // F12: link to the real export sales invoice when requested.
     // Revenue (4103), receivable (1106), COGS (5102) and WH-03 stock are posted by
     // createSalesInvoice(channel='export') — the shipment NEVER re-posts them.
@@ -3568,6 +3581,26 @@ export class WorkflowService {
     const db = erpDb.getSnapshot();
     const shipment = db.exportShipments.find(s => s.id === params.shipmentId);
     if (!shipment) return { success: false, error: 'شحنة التصدير غير موجودة' };
+    // The collection settles the export invoice's receivable (1106). A shipment
+    // created before the invoice rule (or by an older build) has no invoice, so
+    // there is nothing to settle — crediting 1106 would invent a credit balance.
+    if (!shipment.salesInvoiceId) {
+      return {
+        success: false,
+        error:
+          `لا يمكن تحصيل الشحنة ${shipment.shipmentNumber}: مفيش فاتورة تصدير مرتبطة بيها. ` +
+          'اربط الشحنة بفاتورة تصدير مرحّلة الأول — التحصيل بيسدّد مديونية الفاتورة (1106)، ومفيش مديونية من غير فاتورة.',
+      };
+    }
+    const linkedInvoice = db.salesInvoices.find(i => i.id === shipment.salesInvoiceId);
+    if (!linkedInvoice || linkedInvoice.status !== 'posted') {
+      return {
+        success: false,
+        error:
+          `لا يمكن تحصيل الشحنة ${shipment.shipmentNumber}: الفاتورة المرتبطة بيها غير موجودة أو غير مرحّلة. ` +
+          'راجع فاتورة التصدير قبل تسجيل التحصيل.',
+      };
+    }
     if (params.amountUsd <= 0) return { success: false, error: 'مبلغ التحصيل يجب أن يكون أكبر من صفر' };
     if (params.actualExchangeRate <= 0) return { success: false, error: 'سعر الصرف الفعلي يجب أن يكون أكبر من صفر' };
 
