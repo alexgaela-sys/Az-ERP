@@ -90,7 +90,14 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   const addLine = (e: React.MouseEvent<HTMLButtonElement>, channelOverride?: SalesChannel) => {
     e.preventDefault();
     const firstItem = finishedProducts[0];
-    if (!firstItem) return;
+    // A click that adds nothing must SAY why: with no finished product on file
+    // the button used to do nothing at all, so the user could not tell whether
+    // the click registered or the item was simply missing from the master data.
+    if (!firstItem) {
+      setScanError('مفيش منتجات تامة متاحة — اعمل أمر إنتاج أو راجع المخزون');
+      return;
+    }
+    setScanError('');
     const effectiveChannel = channelOverride || channel;
     const price = priceFor(firstItem, effectiveChannel);
 
