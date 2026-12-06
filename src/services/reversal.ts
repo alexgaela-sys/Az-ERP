@@ -35,27 +35,34 @@ export interface ReversalResult {
 const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 const today = () => new Date().toISOString().slice(0, 10);
 
-/** A reversal is a financial posting: the user must hold 'cancel' on one of the
- *  modules that own the money document (the party module or the treasury). */
-function guardAny(
-  specs: Array<{ module: ModuleKey; action: PermissionAction }>,
-  opts: GuardOptions,
-): { allowed: boolean; error?: string; userId: string; userName: string } {
-  let firstError: string | undefined;
-  let last: { userId: string; userName: string } = { userId: opts.userId || '', userName: opts.userName || '' };
-  for (const spec of specs) {
-    const res = AuthorizationService.enforce(spec.module, spec.action, opts);
-    if (res.allowed) return { allowed: true, userId: res.userId, userName: res.userName };
-    if (!firstError) firstError = res.error;
-    last = { userId: res.userId, userName: res.userName };
-  }
-  return { allowed: false, error: firstError || 'غير مصرح', ...last };
+/**
+ * A reversal is a financial posting and is judged on the DOCUMENT's own module
+ * only (receipts → customers, payments → suppliers, cheques → cheques, export
+ * collections → export). Owner decision 2026-12-06: only the Super Admin holds
+ * 'cancel' there today — and because the rule is the permission matrix, widening
+ * it later is a matrix change, not a code change. No treasury fallback: the
+ * cashier (Treasury Accountant) must never reverse a voucher.
+ */
+function guardCancel(module: ModuleKey, opts: GuardOptions) {
+  const res = AuthorizationService.enforce(module, 'cancel', opts);
+  if (res.allowed) return { allowed: true as const, userId: res.userId, userName: res.userName };
+  return {
+    allowed: false as const,
+    userId: res.userId,
+    userName: res.userName,
+    error: `إلغاء هذا المستند مقصور على المشرف العام (Super Admin) — ${res.error || 'ليس لديك صلاحية إلغاء على هذا الموديول'}`,
+  };
 }
 
 function reverseEntry(entryId: string, reason: string, userId: string, userName: string) {
   const res = AccountingEngine.reverseJournal(entryId, reason, userId, userName, { allowDocumentOwned: true });
   if (!res.success) return { ok: false as const, error: res.error };
   return { ok: true as const, reversalId: res.reversalEntry?.id || '' };
+}
+
+/** Entry numbers of the reversal journals just posted (for the audit line). */
+function reversalNumbers(draft: { journalEntries: Array<{ id: string; entryNumber: string }> }, ids: string[]): string {
+  return ids.map(id => draft.journalEntries.find(j => j.id === id)?.entryNumber).filter(Boolean).join('، ') || 'لا يوجد';
 }
 
 /** The journals a document posted, ignoring earlier reversals. */
@@ -110,10 +117,7 @@ export class ReversalService {
    * later journals, e.g. a collection into the bank, are reversed too).
    */
   public static cancelCustomerReceipt(params: { paymentId: string } & ReversalOptions): ReversalResult {
-    const guard = guardAny(
-      [{ module: 'customers', action: 'cancel' }, { module: 'treasury', action: 'cancel' }],
-      params,
-    );
+    const guard = guardCancel('customers', params);
     if (!guard.allowed) return { success: false, error: guard.error };
     const reason = (params.reason || '').trim();
     if (!reason) return { success: false, error: 'إلغاء السند يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
@@ -219,7 +223,8 @@ export class ReversalService {
         recordId: payment.id,
         description: `إلغاء سند تحصيل ${payment.paymentNumber} بمبلغ ${payment.amount.toLocaleString('ar-EG')} ${payment.currency} من العميل `
           + `${db.customers.find(c => c.id === payment.partyId)?.name || payment.partyId} بعكس محاسبي موثق `
-          + `(${reversalIds.length} قيد عكسي) وإرجاع رصيد العميل بـ ${settlement.toLocaleString('ar-EG')}`
+          + `(المستند الأصلي ${journal.entryNumber} بتاريخ ${journal.date}، القيود العكسية: ${reversalNumbers(draft, reversalIds)}) `
+          + `وإرجاع رصيد العميل بـ ${settlement.toLocaleString('ar-EG')}`
           + (payment.paymentMethod === 'bank' ? ` وخصم ${payment.amount.toLocaleString('ar-EG')} ${payment.currency} من رصيد البنك` : '')
           + (cheque ? ` وإلغاء الشيك ${cheque.chequeNumber}` : '')
           + ` — السبب: ${reason}`,
@@ -240,10 +245,7 @@ export class ReversalService {
    * "أودع للتحصيل" because the endorsement is what this voucher was).
    */
   public static cancelSupplierPayment(params: { paymentId: string } & ReversalOptions): ReversalResult {
-    const guard = guardAny(
-      [{ module: 'suppliers', action: 'cancel' }, { module: 'treasury', action: 'cancel' }],
-      params,
-    );
+    const guard = guardCancel('suppliers', params);
     if (!guard.allowed) return { success: false, error: guard.error };
     const reason = (params.reason || '').trim();
     if (!reason) return { success: false, error: 'إلغاء السند يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
@@ -330,7 +332,8 @@ export class ReversalService {
         action: 'cancel',
         recordId: payment.id,
         description: `إلغاء سند صرف ${payment.paymentNumber} بمبلغ ${payment.amount.toLocaleString('ar-EG')} ${payment.currency} للمورد ${supplierName} `
-          + `بعكس محاسبي موثق (${reversalIds.length} قيد عكسي) وإرجاع رصيد المورد بـ ${(payment.amountEGP || 0).toLocaleString('ar-EG')} ج.م`
+          + `بعكس محاسبي موثق (المستند الأصلي ${journal.entryNumber} بتاريخ ${journal.date}، القيود العكسية: ${reversalNumbers(draft, reversalIds)}) `
+          + `وإرجاع رصيد المورد بـ ${(payment.amountEGP || 0).toLocaleString('ar-EG')} ج.م`
           + (payment.paymentMethod === 'bank' ? ` وإرجاع ${payment.amount.toLocaleString('ar-EG')} ${payment.currency} لرصيد البنك` : '')
           + (cheque ? ` وتحرير الشيك ${cheque.chequeNumber}` : '')
           + ` — السبب: ${reason}`,
@@ -351,7 +354,7 @@ export class ReversalService {
    * A cheque created by a receipt/payment is cancelled through that voucher.
    */
   public static cancelCheque(params: { chequeId: string } & ReversalOptions): ReversalResult {
-    const guard = guardAny([{ module: 'cheques', action: 'cancel' }], params);
+    const guard = guardCancel('cheques', params);
     if (!guard.allowed) return { success: false, error: guard.error };
     const reason = (params.reason || '').trim();
     if (!reason) return { success: false, error: 'إلغاء الشيك يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
@@ -421,7 +424,7 @@ export class ReversalService {
         recordId: cheque.id,
         description: `إلغاء شيك ${cheque.type === 'incoming' ? 'وارد' : 'صادر'} رقم ${cheque.chequeNumber} بمبلغ `
           + `${cheque.amount.toLocaleString('ar-EG')} ${cheque.currency} للطرف ${partyName} بعكس محاسبي موثق `
-          + `(${reversalIds.length} قيد عكسي)`
+          + `(القيود العكسية: ${reversalNumbers(draft, reversalIds)})`
           + (Math.abs(cardDelta) > 0.004 ? ` وتعديل رصيد الطرف بـ ${cardDelta.toLocaleString('ar-EG')}` : '')
           + ` — السبب: ${reason}`,
       });
@@ -440,10 +443,7 @@ export class ReversalService {
    * customer card and the FX gain/loss all reverse with the same journal.
    */
   public static cancelExportCollection(params: { shipmentId: string; journalEntryId: string } & ReversalOptions): ReversalResult {
-    const guard = guardAny(
-      [{ module: 'export', action: 'cancel' }, { module: 'treasury', action: 'cancel' }],
-      params,
-    );
+    const guard = guardCancel('export', params);
     if (!guard.allowed) return { success: false, error: guard.error };
     const reason = (params.reason || '').trim();
     if (!reason) return { success: false, error: 'إلغاء التحصيل يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
@@ -465,6 +465,7 @@ export class ReversalService {
 
     const rev = reverseEntry(journal.id, `إلغاء تحصيل شحنة ${shipment.shipmentNumber} (${usd}$): ${reason}`, guard.userId, guard.userName);
     if (!rev.ok) return { success: false, error: rev.error };
+    const reversalIds = [rev.reversalId];
 
     const debitLine = journal.lines.find(l => (l.debit || 0) > 0);
     const bank = debitLine ? db.bankAccounts.find(b => b.glAccountId === debitLine.accountId) : undefined;
@@ -494,7 +495,7 @@ export class ReversalService {
         action: 'cancel',
         recordId: shipment.id,
         description: `إلغاء تحصيل ${usd.toLocaleString('en-US')}$ من شحنة ${shipment.shipmentNumber} `
-          + `(قيد ${journal.entryNumber} بتاريخ ${journal.date}) بعكس محاسبي موثق — `
+          + `(المستند الأصلي ${journal.entryNumber} بتاريخ ${journal.date}، القيود العكسية: ${reversalNumbers(draft, reversalIds)}) بعكس محاسبي موثق — `
           + `المحصّل بقى ${(Math.max(0, r2((shipment.collectedUsd || 0) - usd))).toLocaleString('en-US')}$ `
           + `من ${shipment.usdRevenue.toLocaleString('en-US')}$`
           + (cust ? ` وإرجاع مديونية العميل ${cust.name}` : '')

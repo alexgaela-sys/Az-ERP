@@ -55,6 +55,13 @@ export const ACTION_LABELS_AR: Record<string, string> = {
 const VIEW_ONLY: PermissionAction[] = ['view'];
 const VIEW_EXPORT: PermissionAction[] = ['view', 'export'];
 const NO_POST: PermissionAction[] = ['view', 'create', 'edit', 'export'];
+/**
+ * Everything except 'cancel'. Owner decision 2026-12-06: reversing a receipt /
+ * payment voucher, a cheque or an export collection is Super-Admin-only, so the
+ * finance roles keep every other action on those modules. Widening it later is
+ * this one array — no code change.
+ */
+const NO_CANCEL: PermissionAction[] = ['view', 'create', 'edit', 'delete', 'approve', 'post', 'export'];
 
 /**
  * Permission matrix. Modules absent for a role = no access at all.
@@ -88,7 +95,7 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
     sales: [...NO_POST, 'approve'], purchasing: [...NO_POST, 'approve'],
     customers: [...NO_POST, 'approve'], suppliers: [...NO_POST, 'approve'],
     representatives: VIEW_EXPORT, export: VIEW_EXPORT,
-    treasury: ALL_ACTIONS, banks: ALL_ACTIONS, cheques: ALL_ACTIONS, expenses: ALL_ACTIONS,
+    treasury: ALL_ACTIONS, banks: ALL_ACTIONS, cheques: NO_CANCEL, expenses: ALL_ACTIONS,
     accounting: ALL_ACTIONS, reports: ALL_ACTIONS, audit: VIEW_EXPORT,
   },
   'Accountant': {
@@ -145,7 +152,7 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
   'Treasury Accountant': {
     prices: VIEW_ONLY,
     dashboard: VIEW_ONLY, treasury: ALL_ACTIONS, banks: ALL_ACTIONS,
-    cheques: ALL_ACTIONS, expenses: NO_POST, accounting: VIEW_ONLY, reports: VIEW_EXPORT,
+    cheques: NO_CANCEL, expenses: NO_POST, accounting: VIEW_ONLY, reports: VIEW_EXPORT,
     // YZ-44 (بند 14): a treasury accountant receives from customers and pays
     // suppliers — without these two modules every receipt/payment document was
     // refused for lack of a permission that has nothing to do with the money.

@@ -16,11 +16,13 @@ export type ReversalKind = 'customer_receipt' | 'supplier_payment' | 'cheque' | 
 export function canReverse(kind: ReversalKind): boolean {
   const user = AuthService.getCurrentSession()?.user;
   if (!user) return false;
-  const modules: ModuleKey[] = kind === 'customer_receipt' ? ['customers', 'treasury']
-    : kind === 'supplier_payment' ? ['suppliers', 'treasury']
-      : kind === 'cheque' ? ['cheques']
-        : ['export', 'treasury'];
-  return modules.some(m => PermissionService.getActionsForUser(user as never, m).includes('cancel'));
+  // The DOCUMENT's own module decides (owner decision 2026-12-06: Super Admin
+  // only today). No treasury fallback — the cashier never sees this button.
+  const module: ModuleKey = kind === 'customer_receipt' ? 'customers'
+    : kind === 'supplier_payment' ? 'suppliers'
+      : kind === 'cheque' ? 'cheques'
+        : 'export';
+  return PermissionService.getActionsForUser(user as never, module).includes('cancel');
 }
 
 const KIND_LABEL: Record<ReversalKind, string> = {
