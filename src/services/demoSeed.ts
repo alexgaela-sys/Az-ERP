@@ -805,15 +805,30 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   // up the shipped catalog by id.
   erpDb.mutate(d => {
     const idMap = new Map<string, string>();
-    d.items.forEach((item, i) => idMap.set(item.id, `item-${String(i + 1).padStart(3, '0')}`));
+    const codeMap = new Map<string, string>();
+    d.items.forEach((item, i) => {
+      idMap.set(item.id, `item-${String(i + 1).padStart(3, '0')}`);
+      codeMap.set(item.code, `ITM-${String(i + 1).padStart(3, '0')}`);
+    });
+    // Some ids are composite ('bline-<bomId>-<itemId>', 'bom-FP-SNG-01-V1'), so the
+    // old ids and codes are also replaced inside longer strings.
+    const rewrite = (value: string): string => {
+      const exact = idMap.get(value);
+      if (exact) return exact;
+      let out = value;
+      for (const [from, to] of [...idMap, ...codeMap]) {
+        if (out.includes(from)) out = out.split(from).join(to);
+      }
+      return out;
+    };
     const swap = (node: unknown): void => {
       if (!node || typeof node !== 'object') return;
       const record = node as Record<string, unknown>;
       for (const key of Object.keys(record)) {
         const value = record[key];
         if (typeof value === 'string') {
-          const mapped = idMap.get(value);
-          if (mapped) record[key] = mapped;
+          const mapped = rewrite(value);
+          if (mapped !== value) record[key] = mapped;
         } else if (value && typeof value === 'object') {
           swap(value);
         }
