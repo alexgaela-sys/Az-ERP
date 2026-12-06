@@ -1018,6 +1018,53 @@ export interface FiscalYearClose {
   isTest?: boolean;
 }
 
+/**
+ * YZ-65 — سجل الأصول الثابتة والإهلاك.
+ * الأصل بيتسجل بتكلفته وعمره الإنتاجي، والإهلاك الشهري (قسط ثابت) بيترحّل
+ * قيد لكل شهر، والاستبعاد (بيع/تكهين) بيطلع الأصل ومجمع إهلاكه ويرحّل الفرق
+ * ربح أو خسارة — كل ده بقيود في الدفاتر، مش أرقام على الشاشة.
+ */
+export interface FixedAssetDisposal {
+  date: string;
+  method: 'sale' | 'scrap';
+  proceeds: number;
+  /** موجب = ربح بيع، سالب = خسارة استبعاد. */
+  gainLoss: number;
+  reason: string;
+  journalEntryId: string;
+  journalEntryNumber: string;
+  disposedAt: string;
+  disposedByName?: string;
+}
+
+export interface FixedAsset {
+  id: string;
+  code: string;
+  nameAr: string;
+  /** حساب الأصل من دليل الحسابات (1210 آلات، 1214 سيارات …). */
+  assetAccountId: string;
+  /** مجمع الإهلاك (1299). */
+  accumulatedAccountId: string;
+  /** مصروف الإهلاك (6110). */
+  expenseAccountId: string;
+  purchaseDate: string;
+  cost: number;
+  salvageValue: number;
+  usefulLifeMonths: number;
+  monthlyDepreciation: number;
+  accumulatedDepreciation: number;
+  bookValue: number;
+  status: 'active' | 'disposed';
+  /** آخر شهر اتحسب إهلاكه (YYYY-MM). */
+  lastDepreciatedThrough?: string;
+  acquisitionEntryId?: string;
+  acquisitionEntryNumber?: string;
+  disposal?: FixedAssetDisposal;
+  isTest?: boolean;
+  createdByName?: string;
+  createdAt: string;
+}
+
 export interface CostCenter {
   id: string;
   code: string;

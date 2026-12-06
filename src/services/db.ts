@@ -12,6 +12,7 @@ import {
   InvoiceTemplateSettings, WithholdingAdjustment, FxRate, VoucherApprovalRequest,
   AccrualDocument,
   FiscalYearClose,
+  FixedAsset,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -153,6 +154,8 @@ export interface ERPDatabaseSchema {
   accruals: AccrualDocument[];
   /** YZ-64 — السنوات المالية المقفولة وقيد إقفال كل سنة. */
   fiscalYearCloses: FiscalYearClose[];
+  /** YZ-65 — سجل الأصول الثابتة وإهلاكها. */
+  fixedAssets: FixedAsset[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -482,6 +485,10 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
 
   // Equity — where a closed year's profit/loss lands (YZ-64)
   retained_earnings: 'acc-3102',
+
+  // Fixed assets (YZ-65)
+  accumulated_depreciation: 'acc-1299',
+  depreciation_expense: 'acc-6110',
 
   // Expenses
   expenses_default: 'acc-6101',
@@ -1455,6 +1462,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     treasuryTransactions: [],
     accruals: [],
     fiscalYearCloses: [],
+    fixedAssets: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
@@ -1577,6 +1585,9 @@ export function applyFullChartMigration(
   }
   add(A('5110', 'أجور عمال الإنتاج', 'Direct Production Labour', 'COGS', 'acc-5', 2));
   add(A('6110', 'مصروف إهلاك الأصول الثابتة', 'Depreciation Expense', 'Operating Expenses', 'acc-6', 2));
+  // YZ-65 — نتيجة استبعاد/بيع أصل ثابت (مش فروق عملة، ومش إيراد بيع سكراب).
+  add(A('4106', 'أرباح بيع واستبعاد أصول ثابتة', 'Gain on Disposal of Fixed Assets', 'Other Income', 'acc-4', 2));
+  add(A('7102', 'خسائر بيع واستبعاد أصول ثابتة', 'Loss on Disposal of Fixed Assets', 'Other Expenses', 'acc-7', 2));
   add(A('6111', 'فوائد القروض والأقساط', 'Loan Interest', 'Operating Expenses', 'acc-6', 2));
   add(A('6112', 'الدعم الاجتماعي والمساعدات', 'Social Support', 'Operating Expenses', 'acc-6', 2));
   add(A('6113', 'الرسوم الدراسية', 'Tuition Fees', 'Operating Expenses', 'acc-6', 2));
