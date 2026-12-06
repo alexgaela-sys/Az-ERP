@@ -15,6 +15,23 @@ import {
 import { CloudSync, SyncHost } from './cloud/syncEngine';
 import { readOfflineCache, type OfflineCache } from './cloud/offlineCache';
 import { DEMO_MODE, DEMO_STORAGE_KEYS } from './demoMode';
+import {
+  DEMO_ITEMS,
+  DEMO_CONTAINER_ITEMS,
+  DEMO_CARTON_ITEMS,
+  DEMO_CHIP_ITEMS,
+  DEMO_SUPPLIERS,
+} from '../data/demoCatalog';
+
+/**
+ * `--mode demo` builds set __DEMO_BUILD__ to true at build time (see
+ * vite.config.ts). Outside that build the flag is undefined — `typeof` on an
+ * undeclared identifier is safe — and the app behaves exactly as before.
+ */
+// Vite replaces __DEMO_BUILD__ with true/false at build time, so this folds to a
+// plain constant and the real catalogs drop out of the demo bundle. In node
+// scripts (tests) the identifier is undeclared and `typeof` yields undefined.
+const DEMO_BUILD = typeof __DEMO_BUILD__ !== 'undefined' && __DEMO_BUILD__ === true;
 
 // -----------------------------------------------------------------------------
 // Deterministic Document Numbering & ID Generation (Centralized, Collision-free)
@@ -631,7 +648,7 @@ function pkgItem(
   };
 }
 
-export const CONTAINER_AND_PACKAGING_ITEMS: Item[] = [
+const REAL_CONTAINER_AND_PACKAGING_ITEMS: Item[] = [
   pkgItem('item-pkg-box-single', 'PKG-BOX-SGL', 'علبة سينجل', 'Single Box'),
   pkgItem('item-pkg-box-duo', 'PKG-BOX-DUO', 'علبة ديو', 'Duo Box'),
   pkgItem('item-pkg-tray', 'PKG-TRY-01', 'طبق', 'Tray'),
@@ -642,12 +659,20 @@ export const CONTAINER_AND_PACKAGING_ITEMS: Item[] = [
   pkgItem('item-pkg-glue', 'PKG-GLU-01', 'غراء (بالكيلو)', 'Glue', 'unit-kg'),
 ];
 
+// Neutral (or empty) in a --mode demo build: the real names are not shipped to
+// the public demo link. See data/demoCatalog.ts.
+export const CONTAINER_AND_PACKAGING_ITEMS: Item[] = DEMO_BUILD ? DEMO_CONTAINER_ITEMS : REAL_CONTAINER_AND_PACKAGING_ITEMS;
+
 // Secondary packaging: kraft shipping cartons consumed at 1 carton per
 // 15 SINGLE pieces and per 8 DUO pieces (NOT one carton per piece).
-export const SHIPPING_CARTON_ITEMS: Item[] = [
+const REAL_SHIPPING_CARTON_ITEMS: Item[] = [
   pkgItem('item-pkg-kraft-single', 'PKG-KRF-SGL', 'كرتون بني خارجي سنجل', 'Kraft Shipping Carton — Single'),
   pkgItem('item-pkg-kraft-duo', 'PKG-KRF-DUO', 'كرتون بني ديو', 'Kraft Shipping Carton — Duo'),
 ];
+
+// Neutral (or empty) in a --mode demo build: the real names are not shipped to
+// the public demo link. See data/demoCatalog.ts.
+export const SHIPPING_CARTON_ITEMS: Item[] = DEMO_BUILD ? DEMO_CARTON_ITEMS : REAL_SHIPPING_CARTON_ITEMS;
 
 // Primary food material: the chip / fire-finger. Base unit is KG so that
 // decimal requirements (75 g = 0.075 KG) and the 1 KG -> 0.005 ROLL film ratio
@@ -655,7 +680,7 @@ export const SHIPPING_CARTON_ITEMS: Item[] = [
 //
 // ISSUE 2 FIX: it is a RAW MATERIAL (like the sauces), not packaging. Same id,
 // same code, same Arabic name, same KG unit — only `itemType` is corrected.
-export const CHIP_AND_FRYING_ITEMS: Item[] = [
+const REAL_CHIP_AND_FRYING_ITEMS: Item[] = [
   {
     ...pkgItem('item-raw-chip', 'RM-CHIP-01', 'شيبس / فاير فينجر', 'Chips / Fire Finger', 'unit-kg'),
     itemType: 'raw_material',
@@ -677,9 +702,13 @@ export const CHIP_AND_FRYING_ITEMS: Item[] = [
   })),
 ];
 
+// Neutral (or empty) in a --mode demo build: the real names are not shipped to
+// the public demo link. See data/demoCatalog.ts.
+export const CHIP_AND_FRYING_ITEMS: Item[] = DEMO_BUILD ? DEMO_CHIP_ITEMS : REAL_CHIP_AND_FRYING_ITEMS;
+
 // Production Master Catalog: Exact 11 Finished Products (SnakDip) & Essential Raw Materials/Packaging
 // All prices, costs, and balances are zero until entered by the administrator.
-export const INITIAL_PRODUCTION_ITEMS: Item[] = [
+const REAL_PRODUCTION_ITEMS: Item[] = [
   // Raw Materials (WH-01)
   {
     id: 'item-raw-corn',
@@ -1149,6 +1178,14 @@ export const INITIAL_PRODUCTION_ITEMS: Item[] = [
 ];
 
 /**
+ * The master file the app starts from. The real list above carries the
+ * factory's own product, material and packaging names; a `--mode demo` build
+ * (the public demo link) uses the neutral list from data/demoCatalog instead,
+ * so the real names are not in the shipped demo JavaScript at all.
+ */
+export const INITIAL_PRODUCTION_ITEMS: Item[] = DEMO_BUILD ? DEMO_ITEMS : REAL_PRODUCTION_ITEMS;
+
+/**
  * CANONICAL FINISHED-PRODUCT CATALOG.
  *
  * The eleven finished products are identified by their RECIPE, never by their
@@ -1169,7 +1206,7 @@ export interface FinishedProductRecipe {
   sauceItemIds: string[];
 }
 
-export const CANONICAL_FINISHED_PRODUCTS: Record<string, FinishedProductRecipe> = {
+const REAL_FINISHED_PRODUCTS: Record<string, FinishedProductRecipe> = {
   'item-fp-s1': { code: 'FP-SNG-01', nameAr: 'سنجل فاير سويت',   nameEn: 'Single Fire Sweet',     family: 'Single', sauceItemIds: ['item-raw-flavor-sweet-chili'] },
   'item-fp-s2': { code: 'FP-SNG-02', nameAr: 'سنجل فاير سبايسي', nameEn: 'Single Fire Spicy',     family: 'Single', sauceItemIds: ['item-raw-flavor-spicy-grilled'] },
   'item-fp-s3': { code: 'FP-SNG-03', nameAr: 'سنجل ناتشوز باربكيو', nameEn: 'Single Nacho BBQ',      family: 'Single', sauceItemIds: ['item-raw-flavor-honey-bbq'] },
@@ -1182,6 +1219,15 @@ export const CANONICAL_FINISHED_PRODUCTS: Record<string, FinishedProductRecipe> 
   'item-fp-d4': { code: 'FP-DUO-04', nameAr: 'ديو فراخ سويت باربكيو', nameEn: 'Duo Chicken Sweet BBQ',    family: 'Duo', sauceItemIds: ['item-raw-flavor-sweet-chili', 'item-raw-flavor-honey-bbq'] },
   'item-fp-d5': { code: 'FP-DUO-05', nameAr: 'ديو قوقعة سويت باربكيو', nameEn: 'Duo Koosa Sweet BBQ',     family: 'Duo', sauceItemIds: ['item-raw-flavor-sweet-chili', 'item-raw-flavor-honey-bbq'] },
 };
+
+/**
+ * The factory's real product recipes. The demo builds its own bill of materials
+ * (see services/demoSeed.ts), so a `--mode demo` build ships this as an empty
+ * record and the real recipes never reach the browser.
+ */
+export const CANONICAL_FINISHED_PRODUCTS: Record<string, FinishedProductRecipe> = DEMO_BUILD
+  ? {}
+  : REAL_FINISHED_PRODUCTS;
 
 // -----------------------------------------------------------------------------
 // PRODUCTION RATES — the ONLY place the recipe quantities are declared.
@@ -1501,7 +1547,7 @@ export function applyFullChartMigration(
   add(A('1202', 'أعمال تحت التنفيذ - أسانسير البضائع', 'CIP - Goods Elevator', 'Assets', 'acc-12'));
   add(A('1203', 'أعمال تحت التنفيذ - تجهيز مخزن الكورنيش', 'CIP - Corniche Warehouse', 'Assets', 'acc-12'));
   add(A('1204', 'أعمال تحت التنفيذ - الرسم الهندسي للمصنع الجديد', 'CIP - New Factory Engineering Drawing', 'Assets', 'acc-12'));
-  add(A('2202', 'قرض استثمار - المصرية الخليجية', 'Investment Loan - Egyptian Gulf Bank', 'Liabilities', 'acc-22'));
+  if (!DEMO_BUILD) add(A('2202', 'قرض استثمار - المصرية الخليجية', 'Investment Loan - Egyptian Gulf Bank', 'Liabilities', 'acc-22'));
   add(A('2203', 'قرض السيارة - المصرف المتحد', 'Car Loan - United Bank', 'Liabilities', 'acc-22'));
   add(A('2204', 'فوائد قرض السيارة المؤجلة (مقابل)', 'Deferred Car Loan Interest (contra)', 'Liabilities', 'acc-22'));
   add(A('3104', 'جاري الشركاء', "Partners' Current Account", 'Equity', 'acc-3', 2));
@@ -1570,7 +1616,7 @@ export function applyWithholdingAccountMigration(db: ERPDatabaseSchema): ERPData
  * numbers, balances, credit limits or opening balances are invented. The
  * administrator supplies the real business facts later.
  */
-export const INITIAL_SUPPLIERS: Supplier[] = (
+const REAL_INITIAL_SUPPLIERS: Supplier[] = (
   [
     ['sup-maraa', 'المراعي الخضراء'],
     ['sup-shorouq', 'مطبعه الشروق'],
@@ -1597,8 +1643,11 @@ export const INITIAL_SUPPLIERS: Supplier[] = (
   active: true,
 }));
 
+// Neutral supplier names in a --mode demo build (see data/demoCatalog.ts).
+export const INITIAL_SUPPLIERS: Supplier[] = DEMO_BUILD ? DEMO_SUPPLIERS : REAL_INITIAL_SUPPLIERS;
+
 /** A single sales-representative master record — no custody, no transactions. */
-export const INITIAL_SALES_REPS: SalesRepresentative[] = [
+const REAL_INITIAL_SALES_REPS: SalesRepresentative[] = [
   {
     id: 'rep-hamza-hamad',
     code: 'REP-HAMZA-01',
@@ -1608,6 +1657,11 @@ export const INITIAL_SALES_REPS: SalesRepresentative[] = [
     targetMonthlySales: 0,
   },
 ];
+
+// A placeholder rep in a --mode demo build: the shipped record names a person.
+export const INITIAL_SALES_REPS: SalesRepresentative[] = DEMO_BUILD
+  ? [{ id: 'rep-demo-1', code: 'REP-001', name: 'مندوب مبيعات ١', phone: '', active: true, targetMonthlySales: 0 }]
+  : REAL_INITIAL_SALES_REPS;
 
 /**
  * ADDITIVE, IDEMPOTENT, BACKWARD-COMPATIBLE migration (master data completion).

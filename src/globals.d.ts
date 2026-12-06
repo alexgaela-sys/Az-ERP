@@ -6,3 +6,5 @@
  * release always carry the same number.
  */
 declare const __APP_VERSION__: string;
+
+declare const __DEMO_BUILD__: boolean;

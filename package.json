@@ -14,7 +14,8 @@
     "build:desktop": "vite build --mode desktop",
     "electron:start": "bun run build:desktop && electron .",
     "dist:win": "bun run build:desktop && electron-builder --win nsis",
-    "dist:win:publish": "bun run build:desktop && electron-builder --win nsis --publish always"
+    "dist:win:publish": "bun run build:desktop && electron-builder --win nsis --publish always",
+    "build:demo": "vite build --mode demo && node scripts/strip-demo-names.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -54,7 +55,9 @@
       "output": "release"
     },
     "win": {
-      "target": ["nsis"]
+      "target": [
+        "nsis"
+      ]
     },
     "nsis": {
       "oneClick": false,

@@ -21,6 +21,10 @@ export default defineConfig(({ mode }) => {
     base: isDesktop ? './' : '/',
     define: {
       __APP_VERSION__: JSON.stringify(APP_VERSION),
+      // `--mode demo` builds the public demo bundle. It swaps in the neutral
+      // catalog and drops the factory's own product/material names, so nobody
+      // who opens dev tools on the shared demo link can read them.
+      __DEMO_BUILD__: JSON.stringify(mode === 'demo'),
     },
     plugins: [react(), tailwindcss()],
     build: {

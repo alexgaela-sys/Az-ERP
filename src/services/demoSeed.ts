@@ -199,12 +199,55 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       if (productName) bom.nameAr = `قائمة مواد ${productName}`;
       bom.notes = '';
     }
-    // A flat 0.55 scale keeps every line positive while the quantities no longer
-    // match the factory's own recipe.
-    for (const line of d.bomLines) {
-      line.quantityRequired = Math.max(0.001, Math.round(line.quantityRequired * 0.55 * 1000) / 1000);
-      line.wastePercentage = 2;
-    }
+    // The demo writes its OWN recipes instead of rescaling the factory's: the
+    // real bill of materials then never has to ship in the demo bundle, and the
+    // quantities below are chosen so a month of trading is profitable at the
+    // prices the seed sets later. Materials are picked by position and unit from
+    // the demo's own items, so no real item id or recipe is referenced here.
+    const demoRaws = d.items
+      .filter(i => i.itemType === 'raw_material' && i.baseUnitId === 'unit-kg')
+      .slice(0, 2);
+    const demoPacks = d.items
+      .filter(i => i.itemType === 'packaging_material' && i.baseUnitId === 'unit-roll')
+      .slice(0, 1);
+    const demoFinished = d.items.filter(i => i.itemType === 'finished_product');
+    const pick = (list: typeof demoRaws, i: number) => list[i % Math.max(1, list.length)];
+    const demoBoms: any[] = [];
+    const demoLines: any[] = [];
+    demoFinished.forEach((product, index) => {
+      const bomId = `bom-${product.id}`;
+      demoBoms.push({
+        id: bomId,
+        bomNumber: `BOM-${product.code}-V1`,
+        nameAr: `قائمة مواد ${product.nameAr}`,
+        finishedItemId: product.id,
+        productId: product.id,
+        version: 1,
+        baseQuantity: 1000,
+        unitId: product.baseUnitId || 'unit-piece',
+        active: true,
+        effectiveDate: '2026-01-01',
+        notes: '',
+      });
+      const recipe = [
+        { item: pick(demoRaws, index * 2), qty: 900 },
+        { item: pick(demoRaws, index * 2 + 1), qty: 100 },
+        { item: pick(demoPacks, index), qty: 2 },
+      ];
+      recipe.forEach((step, k) => {
+        if (!step.item) return;
+        demoLines.push({
+          id: `bline-${bomId}-${step.item.id}-${k}`,
+          bomId,
+          materialItemId: step.item.id,
+          quantityRequired: step.qty,
+          unitId: step.item.baseUnitId,
+          wastePercentage: 2,
+        });
+      });
+    });
+    d.boms = demoBoms;
+    d.bomLines = demoLines;
     // The shipped supplier and rep lists carry real trading names as well.
     d.suppliers.forEach((supplier, i) => {
       supplier.name = `مورد ${arNum(i + 1)}`;
