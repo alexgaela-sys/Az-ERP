@@ -17,6 +17,7 @@ import { buildIncomeStatement, incomeStatementTitle } from '../../services/incom
 import { IncomeStatementSheet, exportIncomeStatementExcel } from './IncomeStatementSheet';
 import { SalesAnalysisReport } from './SalesAnalysisReport';
 import { PermissionService } from '../../services/permissions';
+import { buildCashFlow, groupedLines } from '../../services/cashFlow';
 import { useDbVersion } from '../../hooks/useDbVersion';
 
 export type ReportType = 
@@ -31,7 +32,8 @@ export type ReportType =
   | 'expiry_status'
   | 'raw_material_variance'
   | 'material_differences'
-  | 'production_orders';
+  | 'production_orders'
+  | 'cash_flow';
 
 export const ReportsView: React.FC<{
   /** ITEM 18 — contextual deep-link (dashboard → this report). */
@@ -46,7 +48,7 @@ export const ReportsView: React.FC<{
   // People without the "prices" permission only get the reports that carry no money.
   const MONEY_REPORTS: ReportType[] = [
     'trial_balance', 'income_statement', 'balance_sheet', 'receivables_aging',
-    'payables_aging', 'inventory_valuation', 'sales_analysis', 'vat_report', 'raw_material_variance',
+    'payables_aging', 'inventory_valuation', 'sales_analysis', 'vat_report', 'raw_material_variance', 'cash_flow',
   ];
   const canSeePrices = PermissionService.canSeePrices(AuthService.getCurrentSession()?.user);
   const [selectedReport, setSelectedReport] = useState<ReportType>(() => {
@@ -536,6 +538,15 @@ export const ReportsView: React.FC<{
         >
           أوامر الإنتاج (Production Orders)
         </button>
+        <button
+          data-price
+          onClick={() => setSelectedReport('cash_flow')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+            selectedReport === 'cash_flow' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          التدفقات النقدية (Cash Flow)
+        </button>
       </div>
 
       {/* 1. Trial Balance */}
@@ -623,6 +634,128 @@ export const ReportsView: React.FC<{
       )}
 
       {/* 2. Income Statement - same layout as the company's monthly sheet */}
+      {selectedReport === 'cash_flow' && (() => {
+        // YZ-67 — قائمة التدفقات النقدية بالطريقة المباشرة من القيود المرحّلة.
+        const st = buildCashFlow(db, {
+          from: allPeriods ? '2000-01-01' : fromDate,
+          to: allPeriods ? '2999-12-31' : toDate,
+        });
+        const sections: Array<{ key: 'operating' | 'investing' | 'financing'; title: string; hint: string }> = [
+          { key: 'operating', title: 'التدفقات من الأنشطة التشغيلية', hint: 'تحصيلات المبيعات، مدفوعات الموردين والمصروفات، حركة العملاء والموردين والمخزون' },
+          { key: 'investing', title: 'التدفقات من الأنشطة الاستثمارية', hint: 'شراء أو بيع أصول ثابتة وأعمال تحت التنفيذ' },
+          { key: 'financing', title: 'التدفقات من الأنشطة التمويلية', hint: 'رأس المال، القروض، جاري الشركاء، توزيعات الأرباح' },
+        ];
+        return (
+          <div className="print-area bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-black text-sm text-slate-900">قائمة التدفقات النقدية — الطريقة المباشرة</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  الفترة {allPeriods ? 'كل الحركات المرحلة' : `من ${fromDate} إلى ${toDate}`} · الحسابات النقدية: {st.cashAccountIds.length} حساب
+                </p>
+              </div>
+              <div className={`px-3 py-1.5 rounded-xl text-[11px] font-bold ${st.difference === 0 ? 'bg-emerald-50 text-emerald-800 border border-emerald-300' : 'bg-rose-50 text-rose-800 border border-rose-300'}`}>
+                {st.difference === 0 ? 'مطابقة: الحركة النقدية = رصيد الأستاذ' : `فرق ${st.difference.toLocaleString('ar-EG')} ج.م عن رصيد الأستاذ`}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">رصيد النقدية أول الفترة</span>
+                <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{st.openingCash.toLocaleString('ar-EG')}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">صافي حركة الفترة</span>
+                <div className={`text-sm font-black font-mono mt-0.5 ${st.netMovement >= 0 ? 'text-emerald-800' : 'text-rose-700'}`}>{st.netMovement.toLocaleString('ar-EG')}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">رصيد النقدية آخر الفترة</span>
+                <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{st.closingCash.toLocaleString('ar-EG')}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">رصيد الأستاذ الفعلي</span>
+                <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{st.actualClosingCash.toLocaleString('ar-EG')}</div>
+              </div>
+            </div>
+
+            {sections.map(sec => {
+              const rows = groupedLines(st, sec.key);
+              return (
+                <div key={sec.key} className="rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="bg-slate-100 px-3 py-2">
+                    <span className="text-xs font-black text-slate-800">{sec.title}</span>
+                    <p className="text-[10px] text-slate-500 mt-0.5">{sec.hint}</p>
+                  </div>
+                  <table className="w-full text-right text-[11px]">
+                    <tbody className="divide-y divide-slate-100">
+                      {rows.length === 0 && (
+                        <tr><td className="p-3 text-center text-slate-400">مفيش حركة نقدية في القسم ده خلال الفترة</td></tr>
+                      )}
+                      {rows.map(r => (
+                        <tr key={r.label}>
+                          <td className="p-2.5 text-slate-700">{r.label}</td>
+                          <td className={`p-2.5 text-center font-mono font-bold w-40 ${r.amount >= 0 ? 'text-emerald-800' : 'text-rose-700'}`}>{r.amount.toLocaleString('ar-EG')}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-slate-50">
+                        <td className="p-2.5 font-black text-slate-900">صافي {sec.title}</td>
+                        <td className={`p-2.5 text-center font-mono font-black ${st.totals[sec.key] >= 0 ? 'text-emerald-800' : 'text-rose-700'}`}>{st.totals[sec.key].toLocaleString('ar-EG')}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })}
+
+            <div className="rounded-xl border-2 border-slate-900 overflow-hidden">
+              <table className="w-full text-right text-xs">
+                <tbody>
+                  <tr className="bg-slate-50"><td className="p-2.5 font-bold text-slate-700">رصيد النقدية أول الفترة</td><td className="p-2.5 text-center font-mono font-bold w-40">{st.openingCash.toLocaleString('ar-EG')}</td></tr>
+                  <tr><td className="p-2.5 text-slate-700">+ صافي التدفقات التشغيلية</td><td className="p-2.5 text-center font-mono w-40">{st.totals.operating.toLocaleString('ar-EG')}</td></tr>
+                  <tr><td className="p-2.5 text-slate-700">+ صافي التدفقات الاستثمارية</td><td className="p-2.5 text-center font-mono w-40">{st.totals.investing.toLocaleString('ar-EG')}</td></tr>
+                  <tr><td className="p-2.5 text-slate-700">+ صافي التدفقات التمويلية</td><td className="p-2.5 text-center font-mono w-40">{st.totals.financing.toLocaleString('ar-EG')}</td></tr>
+                  <tr className="bg-slate-900 text-white"><td className="p-2.5 font-black">رصيد النقدية آخر الفترة</td><td className="p-2.5 text-center font-mono font-black w-40">{st.closingCash.toLocaleString('ar-EG')}</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            {st.movements.length > 0 && (
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 px-3 py-2 text-[11px] font-bold text-slate-700">تفصيل الحركات النقدية ({st.movements.length})</div>
+                <table className="w-full text-right text-[11px]">
+                  <thead className="bg-slate-100 text-slate-600">
+                    <tr>
+                      <th className="p-2 font-bold">التاريخ</th>
+                      <th className="p-2 font-bold">القيد</th>
+                      <th className="p-2 font-bold">البيان</th>
+                      <th className="p-2 font-bold">الطرف المقابل</th>
+                      <th className="p-2 font-bold text-center">النشاط</th>
+                      <th className="p-2 font-bold text-center">المبلغ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {st.movements.map((m, i) => (
+                      <tr key={i}>
+                        <td className="p-2 font-mono text-slate-600">{m.date}</td>
+                        <td className="p-2 font-mono text-slate-600">{m.entryNumber}</td>
+                        <td className="p-2 text-slate-700">{m.description}</td>
+                        <td className="p-2 text-slate-600">{m.counterpart}</td>
+                        <td className="p-2 text-center">
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${m.activity === 'operating' ? 'bg-slate-100 text-slate-700' : m.activity === 'investing' ? 'bg-indigo-50 text-indigo-800' : 'bg-amber-50 text-amber-900'}`}>
+                            {m.activity === 'operating' ? 'تشغيلي' : m.activity === 'investing' ? 'استثماري' : 'تمويلي'}
+                          </span>
+                        </td>
+                        <td className={`p-2 text-center font-mono font-bold ${m.amount >= 0 ? 'text-emerald-800' : 'text-rose-700'}`}>{m.amount.toLocaleString('ar-EG')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {selectedReport === 'income_statement' && (() => {
         const is = buildIncomeStatement(db, { allPeriods, from: fromDate, to: toDate });
         const title = incomeStatementTitle(allPeriods, fromDate, toDate, 'YZ');
