@@ -21,6 +21,7 @@
 import { erpDb, generateErpId } from './db';
 import { AccountingEngine } from './accounting';
 import { AuthorizationService, GuardOptions } from './authorization';
+import { ExportQuotationService } from './exportQuotations';
 import type { ExportAdvance, JournalLine } from '../types/erp';
 
 export interface ExportAdvanceOptions extends GuardOptions {
@@ -71,6 +72,8 @@ export class ExportAdvanceService {
     method: 'bank' | 'cash';
     bankAccountId?: string;
     description?: string;
+    /** عرض السعر/الأوردر اللي الدفعة بتخصه — إلزامي لو العميل عنده عرض مفتوح. */
+    quotationId?: string;
     userId?: string;
     userName?: string;
     isTest?: boolean;
@@ -89,6 +92,30 @@ export class ExportAdvanceService {
     if (!(usd > 0)) return { success: false, error: 'مبلغ الدفعة لازم يكون أكبر من صفر' };
     const rate = r2(params.exchangeRate);
     if (!(rate > 0)) return { success: false, error: 'سعر الصرف مطلوب — سجّل سعر الدولار اللي الفلوس وصلت بيه' };
+
+    // ربط الدفعة بالعرض/الأوردر: إلزامي لو العميل عنده عرض مفتوح، والعميل لوحده
+    // حالة احتياطية بس (قرار صاحب النظام 2026-12-06).
+    const openQuotes = ExportQuotationService.openFor(customer.id);
+    let linkedQuoteId: string | undefined;
+    let linkedQuoteNumber: string | undefined;
+    if (params.quotationId) {
+      const q = openQuotes.find(x => x.id === params.quotationId);
+      if (!q) {
+        return {
+          success: false,
+          error: openQuotes.length
+            ? `عرض السعر المختار مش من عروض ${customer.name} المفتوحة — المتاح: ${openQuotes.map(x => x.quotationNumber).join(' / ')}`
+            : `${customer.name} مفيش ليه عرض سعر مفتوح — سجّل العرض الأول أو سيب الدفعة على العميل`,
+        };
+      }
+      linkedQuoteId = q.id;
+      linkedQuoteNumber = q.quotationNumber;
+    } else if (openQuotes.length > 0) {
+      return {
+        success: false,
+        error: `العميل ${customer.name} عنده ${openQuotes.length} عرض سعر مفتوح (${openQuotes.map(x => x.quotationNumber).join(' / ')}) — اربط الدفعة بالعرض اللي بتمثله`,
+      };
+    }
 
     const advAcc = this.advanceAccount();
     if (!advAcc) return { success: false, error: 'حساب الدفعات المقدمة من عملاء التصدير (2106) مش موجود في دليل الحسابات' };
@@ -142,6 +169,8 @@ export class ExportAdvanceService {
       method: params.method,
       bankAccountId: bankId,
       description: (params.description || '').trim() || 'دفعة مقدمة قبل الشحن',
+      quotationId: linkedQuoteId,
+      quotationNumber: linkedQuoteNumber,
       status: 'open',
       appliedUsd: 0,
       remainingUsd: usd,

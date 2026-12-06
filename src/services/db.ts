@@ -16,6 +16,7 @@ import {
   Partner,
   PartnerMovement,
   ExportAdvance,
+  ExportQuotation,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -164,6 +165,8 @@ export interface ERPDatabaseSchema {
   partnerMovements: PartnerMovement[];
   /** YZ-68 — دفعات مقدمة من عملاء التصدير (2106). */
   exportAdvances: ExportAdvance[];
+  /** YZ-68 — عروض أسعار التصدير (بند 14/د). */
+  exportQuotations: ExportQuotation[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -1481,6 +1484,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     partners: [],
     partnerMovements: [],
     exportAdvances: [],
+    exportQuotations: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
@@ -2299,6 +2303,8 @@ class ERPDatabaseService {
       draft.users = draft.users.filter(u => !u.isTest && u.username !== 'inactive_test');
       draft.batches = draft.batches.filter(b => !(b as any).isTest);
       draft.exportShipments = draft.exportShipments.filter(e => !(e as any).isTest);
+      draft.exportAdvances = (draft.exportAdvances || []).filter(a => !(a as any).isTest);
+      draft.exportQuotations = (draft.exportQuotations || []).filter(q => !(q as any).isTest);
       draft.auditLogs = draft.auditLogs.filter(a => !(a as any).isTest);
       draft.payrollDistributions = draft.payrollDistributions.filter(d => !(d as any).isTest);
       draft.scrapSales = draft.scrapSales.filter(s => !(s as any).isTest);

@@ -1126,6 +1126,45 @@ export interface ExportAdvanceApplication {
   createdAt: string;
 }
 
+/** YZ-68 (بند 14/د) — بند في عرض سعر تصدير: منتج تام، كمية، وسعر بالدولار. */
+export interface ExportQuotationLine {
+  id: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  quantity: number;
+  unitPriceUsd: number;
+  totalUsd: number;
+}
+
+export type ExportQuotationStatus = 'draft' | 'sent' | 'accepted' | 'rejected' | 'converted';
+
+/**
+ * YZ-68 — عرض سعر تصدير: الاتفاق بالدولار مع المشتري قبل الشحن، وبيتحول لأوامر
+ * إنتاج (أمر لكل بند) على المخزن التام التصديري.
+ */
+export interface ExportQuotation {
+  id: string;
+  quotationNumber: string;
+  customerId: string;
+  customerName: string;
+  date: string;
+  validUntil: string;
+  exchangeRate: number;
+  lines: ExportQuotationLine[];
+  totalUsd: number;
+  totalEgp: number;
+  status: ExportQuotationStatus;
+  notes?: string;
+  /** أوامر الإنتاج اللي اتفتحت من العرض. */
+  productionOrders?: Array<{ id: string; orderNumber: string; itemName: string; quantity: number }>;
+  convertedAt?: string;
+  convertedByName?: string;
+  isTest?: boolean;
+  createdByName?: string;
+  createdAt: string;
+}
+
 export interface ExportAdvance {
   id: string;
   advanceNumber: string;
@@ -1138,6 +1177,9 @@ export interface ExportAdvance {
   method: 'bank' | 'cash';
   bankAccountId?: string;
   description: string;
+  /** عرض السعر/الأوردر اللي الدفعة متعلقة بيه — إلزامي لو العميل عنده عرض مفتوح. */
+  quotationId?: string;
+  quotationNumber?: string;
   status: 'open' | 'applied';
   appliedUsd: number;
   remainingUsd: number;

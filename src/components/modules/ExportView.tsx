@@ -12,8 +12,9 @@ import { FxRateCheckService } from '../../services/fxRateCheck';
 import { ReversalService } from '../../services/reversal';
 import { ReversalButton } from '../ReversalButton';
 import { ExportAdvanceService } from '../../services/exportAdvances';
+import { ExportQuotationService } from '../../services/exportQuotations';
 import { useDbVersion } from '../../hooks/useDbVersion';
-import { ExportAdvance } from '../../types/erp';
+import { ExportAdvance, ExportQuotation } from '../../types/erp';
 
 export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = ({ onNavigateTab }) => {
   const dbVersion = useDbVersion();
@@ -67,6 +68,55 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
   const [applyUsd, setApplyUsd] = useState('');
   const [applyDate, setApplyDate] = useState(() => new Date().toISOString().split('T')[0]);
 
+  // YZ-68 (بند 14/د) — عروض أسعار التصدير وتحويلها لأوامر إنتاج
+  const quotations = (db.exportQuotations || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  const [showQuoteModal, setShowQuoteModal] = useState(false);
+  const [quoteCustomerId, setQuoteCustomerId] = useState('');
+  const [quoteDate, setQuoteDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [quoteValidUntil, setQuoteValidUntil] = useState(() => new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
+  const [quoteRate, setQuoteRate] = useState(String(db.company.currentUsdExchangeRate));
+  const [quoteNotes, setQuoteNotes] = useState('');
+  const [quoteLines, setQuoteLines] = useState<Array<{ itemId: string; quantity: string; unitPriceUsd: string }>>([{ itemId: '', quantity: '1', unitPriceUsd: '' }]);
+  const [quoteErr, setQuoteErr] = useState<string | null>(null);
+  const [quoteMsg, setQuoteMsg] = useState<string | null>(null);
+  const [convertQuote, setConvertQuote] = useState<ExportQuotation | null>(null);
+  const [convertDate, setConvertDate] = useState(() => new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]);
+  const [advQuotationId, setAdvQuotationId] = useState('');
+  const advCustomerQuotes = advCustomerId ? ExportQuotationService.openFor(advCustomerId) : [];
+
+  const sessionUser = () => ({ userId: AuthService.getCurrentSession()?.user?.id, userName: AuthService.getCurrentSession()?.user?.name });
+
+  const handleSaveQuote = () => {
+    setQuoteErr(null); setQuoteMsg(null);
+    const res = ExportQuotationService.create({
+      customerId: quoteCustomerId, date: quoteDate, validUntil: quoteValidUntil,
+      exchangeRate: Number(quoteRate) || 0,
+      lines: quoteLines.map(l => ({ itemId: l.itemId, quantity: Number(l.quantity) || 0, unitPriceUsd: Number(l.unitPriceUsd) || 0 })),
+      notes: quoteNotes, ...sessionUser(),
+    });
+    if (!res.success) { setQuoteErr(res.error || 'تعذر حفظ العرض'); return; }
+    setShowQuoteModal(false);
+    setQuoteLines([{ itemId: '', quantity: '1', unitPriceUsd: '' }]);
+    setQuoteNotes('');
+    setQuoteMsg(res.message || 'تم حفظ عرض السعر');
+  };
+
+  const handleQuoteStatus = (q: ExportQuotation, status: 'sent' | 'accepted' | 'rejected') => {
+    setQuoteErr(null); setQuoteMsg(null);
+    const res = ExportQuotationService.setStatus({ quotationId: q.id, status, ...sessionUser() });
+    if (!res.success) { setQuoteErr(res.error || 'تعذر تغيير الحالة'); return; }
+    setQuoteMsg(res.message || '');
+  };
+
+  const handleConvertQuote = () => {
+    if (!convertQuote) return;
+    setQuoteErr(null); setQuoteMsg(null);
+    const res = ExportQuotationService.convertToProductionOrders({ quotationId: convertQuote.id, expectedCompletionDate: convertDate, ...sessionUser() });
+    if (!res.success) { setQuoteErr(res.error || 'تعذر التحويل'); return; }
+    setConvertQuote(null);
+    setQuoteMsg(res.message || 'تم التحويل لأوامر إنتاج');
+  };
+
   const handleRecordAdvance = () => {
     setAdvMsg(null); setAdvErr(null);
     const res = ExportAdvanceService.record({
@@ -74,10 +124,11 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
       exchangeRate: Number(advRate) || 0, method: advMethod,
       bankAccountId: advMethod === 'bank' ? advBankId || undefined : undefined,
       description: advDesc,
+      quotationId: advQuotationId || undefined,
       userId: AuthService.getCurrentSession()?.user?.id, userName: AuthService.getCurrentSession()?.user?.name,
     });
     if (!res.success) { setAdvErr(res.error || 'تعذر تسجيل الدفعة'); return; }
-    setShowAdvanceModal(false); setAdvUsd(''); setAdvDesc('');
+    setShowAdvanceModal(false); setAdvUsd(''); setAdvDesc(''); setAdvQuotationId('');
     setAdvMsg(res.message || 'تم تسجيل الدفعة المقدمة');
   };
 
@@ -522,6 +573,198 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
       )}
 
       {/* Export collection modal (F12) */}
+      {/* YZ-68 (بند 14/د) — عروض أسعار التصدير وتحويلها لأوامر إنتاج */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-xs text-slate-800">عروض أسعار التصدير</h3>
+            <p className="text-[11px] text-slate-500">الاتفاق بالدولار قبل الشحن، ولما العميل يوافق بيتحول لأمر إنتاج لكل بند على المخزن التام التصديري.</p>
+          </div>
+          <button onClick={() => { setShowQuoteModal(true); setQuoteErr(null); }} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-3.5 h-3.5" />
+            عرض سعر جديد
+          </button>
+        </div>
+
+        {quoteMsg && <div className="m-3 rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-[11px] font-bold text-emerald-800">{quoteMsg}</div>}
+        {quoteErr && <div className="m-3 rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-800">{quoteErr}</div>}
+
+        <table className="w-full text-right text-[11px]">
+          <thead className="bg-slate-100 text-slate-700 font-bold">
+            <tr>
+              <th className="p-2.5">العرض</th>
+              <th className="p-2.5 text-center">التاريخ</th>
+              <th className="p-2.5">العميل</th>
+              <th className="p-2.5 text-center">صالح حتى</th>
+              <th className="p-2.5 text-center">البنود</th>
+              <th className="p-2.5 text-center">الإجمالي ($)</th>
+              <th className="p-2.5 text-center">سعر الصرف</th>
+              <th className="p-2.5 text-center">الحالة</th>
+              <th className="p-2.5 text-center">أوامر الإنتاج</th>
+              <th className="p-2.5 text-center">إجراء</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {quotations.length === 0 && (
+              <tr><td colSpan={10} className="p-6 text-center text-slate-500">مفيش عروض أسعار تصدير مسجلة</td></tr>
+            )}
+            {quotations.map(q => (
+              <tr key={q.id} className="hover:bg-slate-50">
+                <td className="p-2.5 font-mono font-bold text-slate-900">{q.quotationNumber}</td>
+                <td className="p-2.5 text-center font-mono text-slate-600">{q.date}</td>
+                <td className="p-2.5 text-slate-800">{q.customerName}</td>
+                <td className="p-2.5 text-center font-mono text-slate-600">{q.validUntil}</td>
+                <td className="p-2.5 text-center font-mono">{q.lines.length}</td>
+                <td className="p-2.5 text-center font-mono font-bold">{q.totalUsd.toLocaleString('ar-EG')}</td>
+                <td className="p-2.5 text-center font-mono">{q.exchangeRate}</td>
+                <td className="p-2.5 text-center">
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                    q.status === 'converted' ? 'bg-emerald-50 text-emerald-700'
+                    : q.status === 'accepted' ? 'bg-blue-50 text-blue-700'
+                    : q.status === 'rejected' ? 'bg-rose-50 text-rose-700'
+                    : 'bg-amber-50 text-amber-800'}`}>
+                    {ExportQuotationService.statusLabel(q.status)}
+                  </span>
+                </td>
+                <td className="p-2.5 text-center font-mono text-[10px] text-slate-600">
+                  {(q.productionOrders || []).map(o => o.orderNumber).join(' / ') || '—'}
+                </td>
+                <td className="p-2.5 text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    {q.status === 'draft' && (
+                      <button onClick={() => handleQuoteStatus(q, 'sent')} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-300 font-bold text-[10px]">إرسال للعميل</button>
+                    )}
+                    {(q.status === 'draft' || q.status === 'sent') && (
+                      <button onClick={() => handleQuoteStatus(q, 'accepted')} className="px-2 py-1 rounded-lg bg-blue-50 text-blue-800 border border-blue-300 font-bold text-[10px]">قبول العميل</button>
+                    )}
+                    {(q.status === 'draft' || q.status === 'sent') && (
+                      <button onClick={() => handleQuoteStatus(q, 'rejected')} className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[10px]">رفض</button>
+                    )}
+                    {q.status !== 'converted' && q.status !== 'rejected' && (
+                      <button onClick={() => { setConvertQuote(q); setConvertDate(new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]); setQuoteErr(null); }}
+                        className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">تحويل لأمر إنتاج</button>
+                    )}
+                    {q.status === 'converted' && <span className="text-slate-300">—</span>}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {quotations.some(q => (q.lines || []).length > 0) && (
+          <div className="border-t border-slate-200 p-3 space-y-1">
+            <span className="text-[11px] font-bold text-slate-700">بنود العروض</span>
+            {quotations.slice(0, 5).map(q => (
+              <div key={q.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700">
+                <span className="font-mono font-bold text-slate-600">{q.quotationNumber}</span>
+                {q.lines.map(l => (
+                  <span key={l.id} className="font-mono">{l.itemName} × {l.quantity} @ {l.unitPriceUsd}$</span>
+                ))}
+                <span className="font-bold">{q.totalUsd.toLocaleString('ar-EG')}$</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Quotation create dialog */}
+      {showQuoteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl p-6 space-y-3 text-right max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">عرض سعر تصدير جديد</h3>
+              <button onClick={() => setShowQuoteModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">عميل التصدير</label>
+                <select value={quoteCustomerId} onChange={e => setQuoteCustomerId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                  <option value="">— اختر —</option>
+                  {exportCustomers.map(c => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">سعر الصرف (ج.م/دولار)</label>
+                <input type="number" step="0.01" value={quoteRate} onChange={e => setQuoteRate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ العرض</label>
+                <input type="date" value={quoteDate} onChange={e => setQuoteDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">صالح حتى</label>
+                <input type="date" value={quoteValidUntil} onChange={e => setQuoteValidUntil(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">بنود العرض (بالدولار)</span>
+                <button onClick={() => setQuoteLines([...quoteLines, { itemId: '', quantity: '1', unitPriceUsd: '' }])} className="text-[11px] font-bold text-blue-700">+ بند</button>
+              </div>
+              {quoteLines.map((l, idx) => {
+                const item = db.items.find(i => i.id === l.itemId);
+                return (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                    <select value={l.itemId} onChange={e => {
+                      const itemId = e.target.value;
+                      const it = db.items.find(i => i.id === itemId);
+                      setQuoteLines(quoteLines.map((x, i) => i === idx ? { ...x, itemId, unitPriceUsd: it && Number(it.sellingPriceExportUSD) > 0 ? String(it.sellingPriceExportUSD) : x.unitPriceUsd } : x));
+                    }} className="col-span-6 p-1.5 rounded-lg border border-slate-300 text-[11px]">
+                      <option value="">— المنتج —</option>
+                      {db.items.map(i => <option key={i.id} value={i.id}>{i.code} — {i.nameAr}</option>)}
+                    </select>
+                    <input type="number" value={l.quantity} placeholder="الكمية" onChange={e => setQuoteLines(quoteLines.map((x, i) => i === idx ? { ...x, quantity: e.target.value } : x))} className="col-span-2 p-1.5 rounded-lg border border-slate-300 text-[11px] font-mono text-center" />
+                    <input type="number" step="0.01" value={l.unitPriceUsd} placeholder="سعر $" onChange={e => setQuoteLines(quoteLines.map((x, i) => i === idx ? { ...x, unitPriceUsd: e.target.value } : x))} className="col-span-2 p-1.5 rounded-lg border border-slate-300 text-[11px] font-mono text-center" />
+                    <span className="col-span-1 text-[10px] font-mono text-slate-600 text-center">{((Number(l.quantity) || 0) * (Number(l.unitPriceUsd) || 0)).toLocaleString('ar-EG')}$</span>
+                    <button onClick={() => setQuoteLines(quoteLines.length > 1 ? quoteLines.filter((_, i) => i !== idx) : quoteLines)} className="col-span-1 text-rose-600 text-xs font-bold">✕</button>
+                  </div>
+                );
+              })}
+              <div className="text-[11px] font-bold text-slate-800 text-left">
+                الإجمالي: {quoteLines.reduce((s2, l) => s2 + (Number(l.quantity) || 0) * (Number(l.unitPriceUsd) || 0), 0).toLocaleString('ar-EG')}$
+                {' '}= {(quoteLines.reduce((s2, l) => s2 + (Number(l.quantity) || 0) * (Number(l.unitPriceUsd) || 0), 0) * (Number(quoteRate) || 0)).toLocaleString('ar-EG')} ج.م
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">ملاحظات</label>
+              <input type="text" value={quoteNotes} onChange={e => setQuoteNotes(e.target.value)} placeholder="شروط الشحن أو الدفع" className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+            </div>
+            {quoteErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{quoteErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setShowQuoteModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleSaveQuote} className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">حفظ العرض</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quotation → production order dialog */}
+      {convertQuote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تحويل {convertQuote.quotationNumber} لأوامر إنتاج</h3>
+              <button onClick={() => setConvertQuote(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <p className="text-[11px] text-slate-600">{convertQuote.customerName} — {convertQuote.lines.length} بند، إجمالي {convertQuote.totalUsd.toLocaleString('ar-EG')}$. هيتفتح أمر إنتاج لكل بند على المخزن التام التصديري.</p>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ التسليم المتوقع</label>
+              <input type="date" value={convertDate} onChange={e => setConvertDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+            </div>
+            {quoteErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{quoteErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setConvertQuote(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleConvertQuote} className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-md">فتح أوامر الإنتاج</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* YZ-68 — دفعات مقدمة من عملاء التصدير (2106) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -614,6 +857,15 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
               <select value={advCustomerId} onChange={e => setAdvCustomerId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
                 <option value="">— اختر —</option>
                 {exportCustomers.map(c => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                عرض السعر/الأوردر {advCustomerQuotes.length > 0 && <span className="text-rose-700">(إلزامي — العميل عنده عرض مفتوح)</span>}
+              </label>
+              <select value={advQuotationId} onChange={e => setAdvQuotationId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                <option value="">{advCustomerQuotes.length > 0 ? '— اختر العرض —' : '— على العميل مباشرة (مفيش عرض مفتوح) —'}</option>
+                {advCustomerQuotes.map(q => <option key={q.id} value={q.id}>{q.quotationNumber} — {q.totalUsd.toLocaleString('ar-EG')}$ ({ExportQuotationService.statusLabel(q.status)})</option>)}
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
