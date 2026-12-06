@@ -8,6 +8,7 @@ import {
 import { erpDb } from '../../services/db';
 import { WorkflowService } from '../../services/workflows';
 import { TreasuryLedgerService } from '../../services/ledger';
+import { FxRevaluationService } from '../../services/fxRevaluation';
 import { printDocument } from '../printUtils';
 
 export const TreasuryView: React.FC = () => {
@@ -24,6 +25,11 @@ export const TreasuryView: React.FC = () => {
   });
   const [toDate, setToDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [typeFilter, setTypeFilter] = useState<string>('all');
+  // YZ-62 — الخزينة حسب العملة: دفتر للجنيه (1101) ودفتر للدولار (1117).
+  const [treasuryCurrency, setTreasuryCurrency] = useState<'EGP' | 'USD'>('EGP');
+  const [revalRate, setRevalRate] = useState<string>('');
+  const [revalDate, setRevalDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [voucherRate, setVoucherRate] = useState<string>('');
 
   // Form State
   const [type, setType] = useState<'cash_receipt' | 'cash_payment' | 'advance_custody'>('cash_receipt');
@@ -33,9 +39,11 @@ export const TreasuryView: React.FC = () => {
   const [targetAccId, setTargetAccId] = useState('acc-6101'); // default expenses or other
   const [txDate, setTxDate] = useState(new Date().toISOString().split('T')[0]);
 
-  // GL Treasury account
-  const treasuryAcc = db.accounts.find(a => a.id === 'acc-1101');
+  // GL Treasury account — the cash box of the currency being viewed.
+  const treasuryAccId = treasuryCurrency === 'USD' ? 'acc-1117' : 'acc-1101';
+  const treasuryAcc = db.accounts.find(a => a.id === treasuryAccId);
   const glCashBalance = treasuryAcc?.currentBalance || 0;
+  const usdPosition = useMemo(() => FxRevaluationService.usdCashPosition(toDate), [db, toDate]);
 
   // Requirement 7: Treasury Ledger with Running Balance
   // F29: derived from the POSTED GL cash account (1101) — one coherent source of
@@ -43,7 +51,7 @@ export const TreasuryView: React.FC = () => {
   // custody settlement, cash expense, transfers) appears exactly once and can
   // never be double counted.
   const treasuryLedgerData = useMemo(() => {
-    const gl = TreasuryLedgerService.build({ fromDate, toDate, typeFilter: typeFilter as any });
+    const gl = TreasuryLedgerService.build({ fromDate, toDate, typeFilter: typeFilter as any, currency: treasuryCurrency });
     return {
       openingBalance: gl.openingBalance,
       entries: gl.rows,
@@ -51,7 +59,7 @@ export const TreasuryView: React.FC = () => {
       totalCredit: gl.totalCredit,
       closingBalance: gl.closingBalance,
     };
-  }, [fromDate, toDate, typeFilter, db]);
+  }, [fromDate, toDate, typeFilter, db, treasuryCurrency]);
 
   // Requirement 13: Reconciliation Check with GL acc-1101
   const reconciliation = useMemo(() => {
@@ -84,6 +92,12 @@ export const TreasuryView: React.FC = () => {
 
     const todayStr = txDate || new Date().toISOString().split('T')[0];
 
+    // YZ-62 — السند بيتسجل في خزينة العملة المختارة، وسند الدولار لازم سعر صرف.
+    if (treasuryCurrency === 'USD' && !(Number(voucherRate) > 0)) {
+      alert('سند بعملة الدولار يتطلب سعر الصرف المعلن على السند');
+      return;
+    }
+
     const res = WorkflowService.recordTreasuryTransaction({
       type,
       amount: Number(amount),
@@ -91,6 +105,8 @@ export const TreasuryView: React.FC = () => {
       description: description.trim(),
       glAccountId: targetAccId,
       partyName: partyName.trim() || undefined,
+      currency: treasuryCurrency,
+      exchangeRate: treasuryCurrency === 'USD' ? Number(voucherRate) : 1,
     });
 
     if (!res.success) {
@@ -105,6 +121,7 @@ export const TreasuryView: React.FC = () => {
     setDescription('');
     setPartyName('');
     setAmount(1000);
+    setVoucherRate('');
   };
 
   const handleExportCSV = () => {
@@ -147,7 +164,7 @@ export const TreasuryView: React.FC = () => {
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-black text-slate-900">دفتر أستاذ الخزينة النقدية (Treasury Ledger)</h2>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-900 text-white font-bold">
-              حساب الخزينة (GL: 1101)
+              {treasuryCurrency === 'USD' ? 'خزينة الدولار (GL: 1117)' : 'خزينة الجنيه (GL: 1101)'}
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -156,6 +173,21 @@ export const TreasuryView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* YZ-62 — التنقل بين خزينة الجنيه وخزينة الدولار */}
+          <div className="flex items-center rounded-xl border border-slate-300 overflow-hidden">
+            <button
+              onClick={() => setTreasuryCurrency('EGP')}
+              className={`px-3 py-2 text-xs font-bold transition cursor-pointer ${treasuryCurrency === 'EGP' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 hover:bg-slate-100'}`}
+            >
+              خزينة الجنيه
+            </button>
+            <button
+              onClick={() => setTreasuryCurrency('USD')}
+              className={`px-3 py-2 text-xs font-bold transition cursor-pointer ${treasuryCurrency === 'USD' ? 'bg-emerald-700 text-white' : 'bg-white text-slate-700 hover:bg-slate-100'}`}
+            >
+              خزينة الدولار
+            </button>
+          </div>
           <button
             onClick={printDocument}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-300 transition cursor-pointer"
@@ -191,7 +223,7 @@ export const TreasuryView: React.FC = () => {
           {reconciliation.isMatched ? (
             <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <span>مطابق تماماً لحساب الأستاذ العام (GL 1101)</span>
+              <span>مطابق تماماً لحساب الأستاذ العام (GL {treasuryCurrency === 'USD' ? '1117' : '1101'})</span>
             </span>
           ) : (
             <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-300 font-bold flex items-center gap-1 animate-pulse">
@@ -202,9 +234,66 @@ export const TreasuryView: React.FC = () => {
         </div>
 
         <div className="text-xs font-mono font-bold text-slate-600">
-          رصيد الحساب العام (1101): <span className="text-slate-900 font-black">{glCashBalance.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م</span>
+          رصيد الحساب العام ({treasuryCurrency === 'USD' ? '1117' : '1101'}): <span className="text-slate-900 font-black">{glCashBalance.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م</span>
         </div>
       </div>
+
+      {/* YZ-62 — خزينة الدولار: الرصيد الدولاري + إعادة تقييم نهاية الفترة */}
+      {treasuryCurrency === 'USD' && (
+        <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="text-xs font-bold text-slate-700">نقد الدولار في الخزينة</span>
+              <div className="text-lg font-black text-emerald-800 font-mono mt-0.5">
+                {usdPosition.usdUnits.toLocaleString('ar-EG', { maximumFractionDigits: 2 })}
+                <span className="text-xs font-normal text-slate-500 mr-1">USD</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                القيمة الدفترية بالجنيه: {usdPosition.bookValueEGP.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م
+              </div>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">تاريخ الإقفال</label>
+                <input
+                  type="date"
+                  value={revalDate}
+                  onChange={(e) => setRevalDate(e.target.value)}
+                  className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  سعر الدولار{usdPosition.officialRate ? ` (الرسمي ${usdPosition.officialRate})` : ''}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={revalRate}
+                  onChange={(e) => setRevalRate(e.target.value)}
+                  className="w-32 p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold"
+                />
+              </div>
+              <button
+                onClick={() => {
+                  const res = FxRevaluationService.revalueUsdCash({
+                    date: revalDate,
+                    rate: Number(revalRate) || undefined,
+                  });
+                  alert(res.success ? (res.message || 'تمت إعادة التقييم') : (res.error || 'تعذرت إعادة التقييم'));
+                  if (res.success) setRevalRate('');
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-md cursor-pointer whitespace-nowrap shrink-0"
+              >
+                إعادة تقييم خزينة الدولار
+              </button>
+            </div>
+          </div>
+          <p className="text-[10px] text-slate-500">
+            الفرق بين القيمة الدفترية وقيمة الدولارات بسعر الإقفال يترحّل ربح/خسارة فروق عملة على 4105 / 7101 — قيد واحد لكل تاريخ إقفال.
+          </p>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -412,8 +501,15 @@ export const TreasuryView: React.FC = () => {
                 />
               </div>
 
+              <div className="flex items-center justify-between rounded-xl bg-slate-50 border border-slate-200 px-3 py-2">
+                <span className="text-xs font-bold text-slate-700">عملة السند</span>
+                <span className={`text-xs font-black px-2 py-0.5 rounded-lg ${treasuryCurrency === 'USD' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-900 text-white'}`}>
+                  {treasuryCurrency === 'USD' ? 'دولار أمريكي — خزينة 1117' : 'جنيه مصري — خزينة 1101'}
+                </span>
+              </div>
+
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ (ج.م)</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ ({treasuryCurrency === 'USD' ? 'دولار' : 'ج.م'})</label>
                 <input
                   type="number"
                   min="1"
@@ -422,6 +518,19 @@ export const TreasuryView: React.FC = () => {
                   className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold"
                 />
               </div>
+
+              {treasuryCurrency === 'USD' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">سعر الصرف المعلن على السند (ج.م لكل دولار)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={voucherRate}
+                    onChange={(e) => setVoucherRate(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">الطرف المستلم / المودع</label>
@@ -441,7 +550,7 @@ export const TreasuryView: React.FC = () => {
                   onChange={(e) => setTargetAccId(e.target.value)}
                   className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
                 >
-                  {db.accounts.filter(a => !a.isHeader && a.id !== 'acc-1101').map(a => (
+                  {db.accounts.filter(a => !a.isHeader && a.id !== 'acc-1101' && a.id !== 'acc-1117').map(a => (
                     <option key={a.id} value={a.id}>{a.code} - {a.nameAr}</option>
                   ))}
                 </select>

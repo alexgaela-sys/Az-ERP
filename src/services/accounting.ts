@@ -572,4 +572,25 @@ export class AccountingEngine {
     const db = erpDb.getSnapshot();
     return db.accountMappings[key] || defaultFallbackId;
   }
+
+  /**
+   * YZ-62 — الخزينة حسب عملة المستند: نقد الجنيه لخزينة الجنيه ونقد الدولار
+   * لخزينة الدولار. لو مفيش حساب خزينة بالعملة دي في الدليل، بيرجّع رسالة رفض
+   * واضحة بدل ما يحط الدولار في خزينة الجنيه.
+   */
+  public static cashAccountForCurrency(currency: 'EGP' | 'USD'): { accountId?: string; error?: string } {
+    const db = erpDb.getSnapshot();
+    const accountId = currency === 'USD'
+      ? this.getMappedAccountId('cash_usd_treasury', 'acc-1117')
+      : this.getMappedAccountId('cash_treasury', 'acc-1101');
+    const account = db.accounts.find(a => a.id === accountId);
+    if (!account || account.isHeader) {
+      return {
+        error: `مفيش خزينة ${currency === 'USD' ? 'دولار أمريكي' : 'جنيه'} معرّفة في دليل الحسابات — `
+          + `أنشئ حساب الخزينة (${currency === 'USD' ? '1117' : '1101'}) أو اربطه من ربط الحسابات الأول، `
+          + 'لأن كل عملة لازم تكون في خزينتها هي.',
+      };
+    }
+    return { accountId };
+  }
 }

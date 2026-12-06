@@ -933,6 +933,10 @@ export interface TreasuryTransaction {
   documentType?: string;
   journalEntryId?: string;
   isTest?: boolean;
+  /** YZ-62 — currency of the cash box this movement touched (EGP/USD). */
+  currency?: 'EGP' | 'USD';
+  /** YZ-62 — the rate `amount` (EGP book value) was computed at, for USD rows. */
+  exchangeRate?: number;
 }
 
 export interface CostCenter {

@@ -1548,6 +1548,15 @@ export class WorkflowService {
     }
     if (params.paymentMethod === 'cheque') debitCashAcc = 'acc-1104';
 
+    // YZ-62 (تقرير الاختبار): النقد بيروح لخزينة العملة نفسها — سند تحصيل
+    // بالدولار لا يتحصّل في خزينة الجنيه، ولو مفيش خزينة بالعملة دي النظام
+    // يرفض ويقول أنشئها الأول، بدل ما يخلط عملتين في حساب واحد.
+    if (params.paymentMethod === 'cash') {
+      const cashRoute = AccountingEngine.cashAccountForCurrency(params.currency);
+      if (cashRoute.error) return { success: false, error: cashRoute.error };
+      debitCashAcc = cashRoute.accountId!;
+    }
+
     const creditAcc = customer.currency === 'USD' ? 'acc-1106' : 'acc-1105';
 
     // YZ-01 fix: a USD cash/bank/cheque receipt used to always credit the
@@ -1590,7 +1599,7 @@ export class WorkflowService {
           || (debitCashAcc === 'acc-1101' ? '1101' : debitCashAcc === 'acc-1104' ? '1104' : '1102'),
         accountNameAr: params.paymentMethod === 'bank'
           ? (selectedBank ? `البنك: ${selectedBank.bankName} (${selectedBank.accountNumber})` : 'البنك')
-          : (debitCashAcc === 'acc-1101' ? 'الخزينة الرئيسية' : 'شيكات تحت التحصيل'),
+          : (db.accounts.find(a => a.id === debitCashAcc)?.nameAr || 'الخزينة'),
         debit: cashAmountEGP,
         credit: 0,
         currency: params.currency,
@@ -1742,12 +1751,16 @@ export class WorkflowService {
       // (the journal above already moved GL 1101/1102). Withholding is a receivable
       // asset, not a treasury cash movement, so the treasury doc reflects only cash.
       if (params.paymentMethod === 'cash' && cashAmountEGP > 0) {
-        const cashAccId = params.paymentMethod === 'cash' ? 'acc-1101' : debitCashAcc;
+        // YZ-62: the treasury document belongs to the cash box of the document's
+        // own currency — the same account the journal above just moved.
+        const cashAccId = debitCashAcc;
         draft.treasuryTransactions.push({
           id: generateErpId('ctx'),
           receiptNumber: nextDocNumber(draft as unknown as Record<string, unknown>, 'treasuryTransactions', 'CSH', 4, 'receiptNumber'),
           type: 'cash_receipt',
           amount: cashAmountEGP,
+          currency: params.currency,
+          exchangeRate: params.exchangeRate,
           partyName: customer.name,
           date: params.date,
           description: `تحصيل نقدي من العميل - سند ${paymentNumber}${documentedWithholding > 0 ? ` (بعد خصم ${documentedWithholding.toFixed(2)} ج.م ضريبة دخل موثقة)` : ''}`,
@@ -1875,6 +1888,13 @@ export class WorkflowService {
     }
     if (params.paymentMethod === 'cheque') creditAcc = 'acc-2102'; // issued cheque
 
+    // YZ-62: a cash payment leaves the cash box of the DOCUMENT's currency.
+    if (params.paymentMethod === 'cash') {
+      const cashRoute = AccountingEngine.cashAccountForCurrency(params.currency);
+      if (cashRoute.error) return { success: false, error: cashRoute.error };
+      creditAcc = cashRoute.accountId!;
+    }
+
     // YZ-11 fix: no check existed for paying a supplier MORE than what's
     // actually owed to them. Non-blocking (an intentional prepayment/advance
     // can be legitimate), matching the established credit-limit-warning
@@ -1896,7 +1916,7 @@ export class WorkflowService {
       const available = payAcc?.currentBalance || 0;
       if (amountEGP > available + 0.01) {
         const accLabel = params.paymentMethod === 'cash'
-          ? 'الخزينة الرئيسية'
+          ? (payAcc?.nameAr || 'الخزينة')
           : (selectedBank ? `البنك ${selectedBank.bankName}` : 'البنك');
         return {
           success: false,
@@ -1927,7 +1947,7 @@ export class WorkflowService {
           || (creditAcc === 'acc-1101' ? '1101' : creditAcc === 'acc-2102' ? '2102' : '1102'),
         accountNameAr: params.paymentMethod === 'bank'
           ? (selectedBank ? `البنك: ${selectedBank.bankName} (${selectedBank.accountNumber})` : 'البنك')
-          : (creditAcc === 'acc-1101' ? 'الخزينة الرئيسية' : 'أوراق دفع (شيكات صادرة)'),
+          : (db.accounts.find(a => a.id === creditAcc)?.nameAr || 'أوراق دفع (شيكات صادرة)'),
         debit: 0,
         credit: amountEGP,
         currency: params.currency,
@@ -2024,6 +2044,8 @@ export class WorkflowService {
           receiptNumber: nextDocNumber(draft as unknown as Record<string, unknown>, 'treasuryTransactions', 'CSH', 4, 'receiptNumber'),
           type: 'cash_payment',
           amount: amountEGP,
+          currency: params.currency,
+          exchangeRate: params.exchangeRate,
           partyName: supplier.name,
           date: params.date,
           description: `سداد نقدي للمورد - سند ${paymentNumber}`,
@@ -4139,6 +4161,10 @@ export class WorkflowService {
     glAccountId: string; // counterparty GL account (revenue/expense/receivable...)
     targetGlAccountId?: string; // for cash_transfer: the second treasury/bank account
     partyName?: string;
+    /** YZ-62 — عملة السند: تحدد خزينة الجنيه (1101) أو خزينة الدولار (1117). */
+    currency?: 'EGP' | 'USD';
+    /** YZ-62 — سعر الصرف المعلن على السند (إجباري للسند بالدولار). */
+    exchangeRate?: number;
     /** YZ-53: صرف أكبر من رصيد الخزينة — يحتاج اعتماد + سبب مكتوب. */
     allowOverdraft?: boolean;
     overdraftReason?: string;
@@ -4151,7 +4177,16 @@ export class WorkflowService {
     const db = erpDb.getSnapshot();
     if (Number(params.amount) <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' };
 
-    const cashAcc = AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
+    // YZ-62 — كل عملة في خزينتها. سند الدولار لا يلمس خزينة الجنيه، ولو مفيش
+    // خزينة بالعملة دي النظام يرفض ويقول أنشئها الأول.
+    const voucherCurrency: 'EGP' | 'USD' = params.currency === 'USD' ? 'USD' : 'EGP';
+    const voucherRate = voucherCurrency === 'USD' ? Number(params.exchangeRate) : 1;
+    if (voucherCurrency === 'USD' && !(voucherRate > 0)) {
+      return { success: false, error: 'سند بعملة الدولار يتطلب سعر الصرف المعلن على السند — لا يُرحَّل دولار بسعر غير محدد' };
+    }
+    const cashRoute = AccountingEngine.cashAccountForCurrency(voucherCurrency);
+    if (cashRoute.error) return { success: false, error: cashRoute.error };
+    const cashAcc = cashRoute.accountId!;
     const targetAcc = db.accounts.find(a => a.id === params.glAccountId);
     if (!targetAcc) return { success: false, error: 'الحساب المحاسبي المحدد غير موجود بدليل الحسابات' };
     if (targetAcc.isHeader) return { success: false, error: 'لا يمكن الترحيل على حساب رئيسي تجميعي' };
@@ -4162,6 +4197,19 @@ export class WorkflowService {
     const isReceipt = params.type === 'cash_receipt';
     const isTransfer = params.type === 'cash_transfer';
     const amt = Number(params.amount);
+    // The GL carries the EGP book value; the document keeps its own currency.
+    const amtEGP = Math.round(amt * voucherRate * 100) / 100;
+
+    // YZ-62: a transfer between two cash boxes of DIFFERENT currencies is not a
+    // single-currency transfer — it is a sale of one currency for another. Use a
+    // payment voucher out of the USD box plus a receipt voucher in the other box,
+    // both at the documented rate.
+    if (isTransfer && voucherCurrency === 'USD') {
+      return {
+        success: false,
+        error: 'التحويل بين الخزائن يكون بين حسابين بنفس العملة — لتحويل الدولار: سند صرف من خزينة الدولار ثم سند قبض في الخزينة الأخرى بنفس سعر الصرف',
+      };
+    }
 
     // YZ-53 (تقرير الاختبار 2026-12-06): نفس قاعدة البنوك بالظبط — الافتراضي
     // رفض صرف/تحويل أكبر من رصيد الخزينة، والسحب على المكشوف يحتاج صلاحية
@@ -4173,12 +4221,12 @@ export class WorkflowService {
       const sourceAcc = db.accounts.find(a => a.id === sourceAccId);
       if (sourceAcc) {
         const available = sourceAcc.currentBalance || 0;
-        const resultingBalance = available - amt;
+        const resultingBalance = available - amtEGP;
         if (resultingBalance < 0) {
           if (!params.allowOverdraft) {
             return {
               success: false,
-              error: `رصيد "${sourceAcc.nameAr}" هو ${available.toLocaleString('ar-EG')} ج.م ولا يكفي لصرف ${amt.toLocaleString('ar-EG')} ج.م — الحركة هتخلّي الرصيد ${resultingBalance.toLocaleString('ar-EG')}. قلّل المبلغ، أو سجّل الإيداع/التحصيل الأول، أو فعّل «سحب على المكشوف» بسبب مكتوب لو ليك صلاحية الاعتماد.`,
+              error: `رصيد "${sourceAcc.nameAr}" هو ${available.toLocaleString('ar-EG')} ج.م ولا يكفي لصرف ${amtEGP.toLocaleString('ar-EG')} ج.م — الحركة هتخلّي الرصيد ${resultingBalance.toLocaleString('ar-EG')}. قلّل المبلغ، أو سجّل الإيداع/التحصيل الأول، أو فعّل «سحب على المكشوف» بسبب مكتوب لو ليك صلاحية الاعتماد.`,
             };
           }
           const overGuard = AuthorizationService.enforce('treasury', 'approve', { userId: params.userId, userName: params.userName, isTest: params.isTest });
@@ -4220,15 +4268,15 @@ export class WorkflowService {
       if (!targetAcc2) return { success: false, error: 'الحساب الوجهة للتحويل النقدي غير موجود' };
       if (targetAcc2.isHeader) return { success: false, error: 'لا يمكن التحويل إلى حساب رئيسي تجميعي' };
       // Cash moves from source account (glAccountId) to destination (targetGlAccountId)
-      lines.push(jl(params.targetGlAccountId!, amt, 0, amt, 1, 'EGP', `تحويل نقدي: ${params.description}`));
-      lines.push(jl(params.glAccountId, 0, amt, amt, 1, 'EGP', `تحويل نقدي: ${params.description}`));
+      lines.push(jl(params.targetGlAccountId!, amtEGP, 0, amt, voucherRate, voucherCurrency, `تحويل نقدي: ${params.description}`));
+      lines.push(jl(params.glAccountId, 0, amtEGP, amt, voucherRate, voucherCurrency, `تحويل نقدي: ${params.description}`));
     } else if (isReceipt) {
-      lines.push(jl(cashAcc, amt, 0, amt, 1, 'EGP', `توريد نقدية: ${params.description}`));
-      lines.push(jl(params.glAccountId, 0, amt, amt, 1, 'EGP', `${params.description}${partyName ? ` (${partyName})` : ''}`));
+      lines.push(jl(cashAcc, amtEGP, 0, amt, voucherRate, voucherCurrency, `توريد نقدية: ${params.description}`));
+      lines.push(jl(params.glAccountId, 0, amtEGP, amt, voucherRate, voucherCurrency, `${params.description}${partyName ? ` (${partyName})` : ''}`));
     } else {
       // cash_payment & advance_custody: expense/asset debit, cash credit
-      lines.push(jl(params.glAccountId, amt, 0, amt, 1, 'EGP', `${params.description}${partyName ? ` (${partyName})` : ''}`));
-      lines.push(jl(cashAcc, 0, amt, amt, 1, 'EGP', `صرف نقدية: ${params.description}`));
+      lines.push(jl(params.glAccountId, amtEGP, 0, amt, voucherRate, voucherCurrency, `${params.description}${partyName ? ` (${partyName})` : ''}`));
+      lines.push(jl(cashAcc, 0, amtEGP, amt, voucherRate, voucherCurrency, `صرف نقدية: ${params.description}`));
     }
 
     const jv = AccountingEngine.postJournal({
@@ -4247,7 +4295,9 @@ export class WorkflowService {
         id: countId,
         receiptNumber,
         type: params.type,
-        amount: amt,
+        amount: amtEGP,
+        currency: voucherCurrency,
+        exchangeRate: voucherRate,
         partyName: partyName || undefined,
         date: params.date,
         description: params.description,
@@ -4266,7 +4316,8 @@ export class WorkflowService {
         module: 'إدارة الخزينة',
         action: 'create',
         recordId: countId,
-        description: `تسجيل حركة خزينة ${receiptNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} ج.م`
+        description: `تسجيل حركة خزينة ${receiptNumber} (${params.type}) بمبلغ ${amt.toLocaleString('ar-EG')} ${voucherCurrency}`
+          + (voucherCurrency === 'USD' ? ` بسعر ${voucherRate} = ${amtEGP.toLocaleString('ar-EG')} ج.م` : ' ج.م')
           + (overdraftApprovedBy ? ` — سحب على المكشوف معتمد من ${overdraftApprovedBy}، السبب: ${(params.overdraftReason || '').trim()}` : ''),
       });
     });

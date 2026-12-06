@@ -517,6 +517,8 @@ export interface TreasuryRow {
 
 export interface TreasuryLedger {
   cashAccountId: string;
+  /** YZ-62 — which cash box this ledger belongs to. */
+  currency: 'EGP' | 'USD';
   openingBalance: number;
   rows: TreasuryRow[];
   totalDebit: number;
@@ -625,9 +627,13 @@ export class TreasuryLedgerService {
     fromDate?: string;
     toDate?: string;
     typeFilter?: TreasuryTransaction['type'] | 'all';
+    /** YZ-62 — خزينة الجنيه (1101) أو خزينة الدولار (1117). */
+    currency?: 'EGP' | 'USD';
   }): TreasuryLedger {
     const db = erpDb.getSnapshot();
-    const cashAcc = AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
+    const ledgerCurrency: 'EGP' | 'USD' = params.currency === 'USD' ? 'USD' : 'EGP';
+    const cashAcc = AccountingEngine.cashAccountForCurrency(ledgerCurrency).accountId
+      || AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
     const fromDate = params.fromDate || '0000-01-01';
     const toDate = params.toDate || '9999-12-31';
     const typeFilter = params.typeFilter || 'all';
@@ -691,6 +697,7 @@ export class TreasuryLedgerService {
 
     return {
       cashAccountId: cashAcc,
+      currency: ledgerCurrency,
       openingBalance: opening,
       rows,
       totalDebit: Number(totalDebit.toFixed(2)),
