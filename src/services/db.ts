@@ -78,6 +78,16 @@ export function nextDocNumber(
 
 export interface ERPDatabaseSchema {
   company: Company;
+  /**
+   * Ids of the one-off data migrations that already ran on THIS database.
+   *
+   * A migration that rewrites the user's own records (product names, the
+   * material catalogue) must run exactly once. Without a marker it re-applied
+   * itself on every page load, silently undoing whatever the company had
+   * renamed — reported in the live test as renamed products coming back after a
+   * reload. New migrations append their id here when they finish.
+   */
+  appliedMigrations?: string[];
   warehouses: Warehouse[];
   /** Optional multi-branch layer on top of warehouses. Empty for every company
    *  that hasn't explicitly added a second branch — see types/erp.ts Branch. */
@@ -1597,7 +1607,30 @@ export const INITIAL_SALES_REPS: SalesRepresentative[] = [
  *  - Only ADDS missing master records, applies the canonical product display
  *    names and EXTENDS the existing 11 BOMs with the real packaging recipe.
  */
+/**
+ * Marker id recorded in `appliedMigrations` once the snack-catalogue migration
+ * has run on a database. Bump the suffix only if it should deliberately re-apply.
+ */
+export const MASTER_DATA_MIGRATION_ID = 'master-data-catalog-v1';
+
 export function applyMasterDataMigration(db: ERPDatabaseSchema): ERPDatabaseSchema {
+  // RUN ONCE PER DATABASE. Everything below is written for one specific real
+  // business: it re-adds the snack catalogue, RENAMES the 11 finished products
+  // and the film roll, and rebuilds their BOM lines. Called on every page load
+  // it kept resetting names the company had changed and kept resurrecting items
+  // the company had deleted, so the marker below is what makes it a one-off.
+  const applied = Array.isArray(db.appliedMigrations) ? db.appliedMigrations : [];
+  if (applied.includes(MASTER_DATA_MIGRATION_ID)) return db;
+  // Anything below that REWRITES an existing record (product names, BOM lines,
+  // supplier names, customer channels) is a one-time catalogue fix, not a
+  // standing rule: it may only run on a database that has no business activity
+  // yet. A company that already works in the system keeps every name and every
+  // recipe quantity it set — this migration may only ADD what is missing.
+  const pristine =
+    !(Array.isArray(db.inventoryTransactions) && db.inventoryTransactions.length) &&
+    !(Array.isArray(db.salesInvoices) && db.salesInvoices.length) &&
+    !(Array.isArray(db.purchaseInvoices) && db.purchaseInvoices.length) &&
+    !(Array.isArray(db.productionOrders) && db.productionOrders.length);
   // 1) units + conversions needed for decimal PCS/KG/ROLL recipes
   const units = Array.isArray(db.units) && db.units.length ? db.units : [...INITIAL_UNITS];
   for (const u of INITIAL_UNITS) if (!units.some(x => x.id === u.id)) units.push(u);
@@ -1614,9 +1647,6 @@ export function applyMasterDataMigration(db: ERPDatabaseSchema): ERPDatabaseSche
   for (const it of [...CONTAINER_AND_PACKAGING_ITEMS, ...CHIP_AND_FRYING_ITEMS, ...SHIPPING_CARTON_ITEMS]) {
     if (!haveItem.has(it.id)) { items.push(it); haveItem.add(it.id); }
   }
-  // the film roll is now named "رول" — rename in place, keep its id
-  const film = items.find(i => i.id === 'item-pkg-film');
-  if (film) { film.nameAr = 'رول'; film.nameEn = 'Packaging Film Roll'; }
 
   // ISSUE 2 FIX — the chip / fire-finger is a raw material, not packaging.
   // Only `itemType` is corrected: id, code, Arabic name, KG unit, BOM
@@ -1633,6 +1663,7 @@ export function applyMasterDataMigration(db: ERPDatabaseSchema): ERPDatabaseSche
     if (sauce && sauce.baseUnitId === 'unit-kg' && !usedItemIds.has(sid)) { sauce.baseUnitId = 'unit-piece'; sauce.purchaseUnitId = 'unit-piece'; }
   }
 
+  if (pristine) {
   // 3) canonical recipe display names for the 11 finished products (ids intact)
   for (const [id, recipe] of Object.entries(CANONICAL_FINISHED_PRODUCTS)) {
     const fp = items.find(i => i.id === id);
@@ -1710,6 +1741,7 @@ export function applyMasterDataMigration(db: ERPDatabaseSchema): ERPDatabaseSche
   }
   db.customers = customers;
 
+  }
   // 7) QA-16 — the seeded standard conversion rates shipped with a window that
   //    has already elapsed, so every cost breakdown silently reported a ZERO
   //    standard conversion cost. Open-ended them (additive, values unchanged);
@@ -1727,6 +1759,7 @@ export function applyMasterDataMigration(db: ERPDatabaseSchema): ERPDatabaseSche
   }
   db.standardCostRates = rates;
 
+  db.appliedMigrations = [...applied, MASTER_DATA_MIGRATION_ID];
   return db;
 }
 
