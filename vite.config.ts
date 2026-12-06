@@ -1,7 +1,14 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import {readFileSync} from 'fs';
 import {defineConfig} from 'vite';
+
+// The app's version has ONE source of truth: package.json. It is injected at
+// build time so the sidebar shows the same number the desktop installer and
+// the release carry — a hand-typed version drifted (it still said v1.0 after
+// package.json moved to 1.1.0).
+const APP_VERSION = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')).version as string;
 
 export default defineConfig(({ mode }) => {
   // The web build (Cloudflare Worker) is served from the domain root, so it
@@ -12,6 +19,9 @@ export default defineConfig(({ mode }) => {
   const isDesktop = mode === 'desktop';
   return {
     base: isDesktop ? './' : '/',
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_VERSION),
+    },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

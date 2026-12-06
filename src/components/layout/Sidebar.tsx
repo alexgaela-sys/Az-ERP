@@ -293,7 +293,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <div className="text-[10px] text-center text-cream-600 pt-1.5 border-t border-ink-700/60">
-            YZ ERP v1.0 • قاعدة بيانات نشطة
+            YZ ERP v{__APP_VERSION__} • قاعدة بيانات نشطة
           </div>
         </div>
       </aside>
