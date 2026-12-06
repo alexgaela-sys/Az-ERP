@@ -1914,7 +1914,13 @@ export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
   // demo business's named loan/partner accounts are never injected into a real
   // company's chart on load.
   const migrated = applyFullChartMigration(
-    applyEmployeeCipLoanAccountsMigration(applyWithholdingAccountMigration(applyUomMigration(applyMasterDataMigration(merged)))),
+    // The demo database is generated complete and deliberately neutral by
+    // demoSeed.ts. applyMasterDataMigration re-adds the shipped catalog and
+    // restores the canonical product names by id, which would put the factory's
+    // real products back on a public demo screen — so it is skipped there.
+    applyEmployeeCipLoanAccountsMigration(
+      applyWithholdingAccountMigration(applyUomMigration(DEMO_MODE ? merged : applyMasterDataMigration(merged))),
+    ),
     { includeBusinessSpecific: false }
   );
   return migrated;

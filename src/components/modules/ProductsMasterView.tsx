@@ -10,6 +10,12 @@ import { Item, ProductFamily, ItemType } from '../../types/erp';
 import { MasterDataService } from '../../services/masterData';
 import { AuthService } from '../../services/auth';
 import { InventoryEngine } from '../../services/inventory';
+import { DEMO_MODE } from '../../services/demoMode';
+
+/** The demo shows neutral packaging wording; the real system keeps its own. */
+const FAMILY_LABEL: Record<ProductFamily, string> = DEMO_MODE
+  ? { Single: 'عبوة فردية', Duo: 'عبوة مزدوجة' }
+  : { Single: 'عائلة سِنجل (Single)', Duo: 'عائلة ديو (Duo Box)' };
 
 export const ProductsMasterView: React.FC = () => {
   const db = erpDb.getSnapshot();
@@ -229,7 +235,7 @@ export const ProductsMasterView: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            إدارة كتالوج المنتجات التامة الـ 11 (عائلات Single و Duo)، الخامات، التكاليف، وأسعار البيع مع إمكانية الإنشاء والتعديل الكامل
+            {DEMO_MODE ? 'إدارة كتالوج المنتجات التامة الـ 11 (عبوات فردية ومزدوجة)،' : 'إدارة كتالوج المنتجات التامة الـ 11 (عائلات Single و Duo)،'} الخامات، التكاليف، وأسعار البيع مع إمكانية الإنشاء والتعديل الكامل
           </p>
         </div>
 
@@ -278,7 +284,7 @@ export const ProductsMasterView: React.FC = () => {
           onClick={() => { setTypeFilter('finished_product'); setFamilyFilter('Single'); }}
           className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs cursor-pointer hover:border-amber-400 transition"
         >
-          <div className="text-[11px] text-slate-500 font-medium">عائلة سِنجل (Single)</div>
+          <div className="text-[11px] text-slate-500 font-medium">{FAMILY_LABEL.Single}</div>
           <div className="text-2xl font-black text-slate-900 mt-1 font-mono">{totalSingle}</div>
           <div className="text-[10px] text-slate-400 mt-0.5">6 نكهات فردية</div>
         </div>
@@ -287,7 +293,7 @@ export const ProductsMasterView: React.FC = () => {
           onClick={() => { setTypeFilter('finished_product'); setFamilyFilter('Duo'); }}
           className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs cursor-pointer hover:border-amber-400 transition"
         >
-          <div className="text-[11px] text-slate-500 font-medium">عائلة ديو (DUO BOX)</div>
+          <div className="text-[11px] text-slate-500 font-medium">{FAMILY_LABEL.Duo}</div>
           <div className="text-2xl font-black text-slate-900 mt-1 font-mono">{totalDuo}</div>
           <div className="text-[10px] text-slate-400 mt-0.5">5 علب ثنائية</div>
         </div>
@@ -338,7 +344,7 @@ export const ProductsMasterView: React.FC = () => {
               className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:border-amber-500"
             >
               <option value="all">كل العائلات</option>
-              <option value="Single">عائلة سِنجل (Single)</option>
+              <option value="Single">{FAMILY_LABEL.Single}</option>
               <option value="Duo">عائلة ديو (Duo Box)</option>
             </select>
 
@@ -404,7 +410,7 @@ export const ProductsMasterView: React.FC = () => {
                             ? 'bg-amber-50 text-amber-900 border-amber-200' 
                             : 'bg-purple-50 text-purple-900 border-purple-200'
                         }`}>
-                          {item.productFamily}
+                          {FAMILY_LABEL[item.productFamily]}
                         </span>
                       ) : (
                         <span className="text-slate-400">—</span>
@@ -628,7 +634,7 @@ export const ProductsMasterView: React.FC = () => {
                     onChange={(e) => setProductFamily(e.target.value as any)}
                     className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs"
                   >
-                    <option value="Single">عائلة سِنجل (Single)</option>
+                    <option value="Single">{FAMILY_LABEL.Single}</option>
                     <option value="Duo">عائلة ديو (Duo Box)</option>
                     <option value="">أخرى / غير محدد</option>
                   </select>
