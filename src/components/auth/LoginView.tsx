@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
 import {
   Lock, User as UserIcon, Shield, Eye, EyeOff,
-  AlertCircle, ArrowLeft, Building2, Factory
+  AlertCircle, ArrowLeft
 } from 'lucide-react';
 import { AuthService } from '../../services/auth';
-import { erpDb } from '../../services/db';
 import { User } from '../../types/erp';
 
 interface LoginViewProps {
@@ -17,24 +16,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-
-  // The two badges at the bottom used to hardcode the snack-factory catalogue
-  // size ("سجل المنتجات الـ 11 مهيأ") and "5 مستودعات" — numbers that belong to one
-  // specific business, not to the company signing in. The owner read "11 صنف" on
-  // the login screen and asked where it came from: nowhere but the source code.
-  // They now show what is actually loaded, and stay a plain sentence when the
-  // database isn't loaded yet (cloud build, before sign-in).
-  const catalog = (() => {
-    try {
-      const snap = erpDb.getSnapshot();
-      return {
-        products: (snap.items || []).filter(i => i.itemType === 'finished_product').length,
-        warehouses: (snap.warehouses || []).length,
-      };
-    } catch {
-      return { products: 0, warehouses: 0 };
-    }
-  })();
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,18 +149,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess }) => {
               )}
             </button>
           </form>
-        </div>
-
-        {/* Feature Badges Footer */}
-        <div className="grid grid-cols-2 gap-3 text-center text-xs">
-          <div className="p-3 rounded-2xl bg-white border border-cream-200 text-ink-800 flex items-center gap-2 justify-center font-bold shadow-xs">
-            <Factory className="w-4 h-4 text-brand-500 shrink-0" />
-            <span>{catalog.products > 0 ? `سجل المنتجات (${catalog.products}) مهيأ` : 'سجل المنتجات والوصفات مهيأ'}</span>
-          </div>
-          <div className="p-3 rounded-2xl bg-white border border-cream-200 text-ink-800 flex items-center gap-2 justify-center font-bold shadow-xs">
-            <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{catalog.warehouses > 0 ? `قيد مزدوج و ${catalog.warehouses} مستودعات` : 'قيد مزدوج ومستودعات متعددة'}</span>
-          </div>
         </div>
       </div>
     </div>
