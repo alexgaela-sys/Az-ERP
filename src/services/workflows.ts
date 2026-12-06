@@ -1474,6 +1474,23 @@ export class WorkflowService {
       overpaymentWarning = `تنبيه: المبلغ المدفوع (${amountEGP.toLocaleString('ar-EG')} ج.م${params.currency === 'USD' ? ` — ${params.amount.toLocaleString('ar-EG')} دولار بسعر ${params.exchangeRate}` : ''}) أكبر من رصيد مديونية المورد الحالي (${(supplier.currentBalance || 0).toLocaleString('ar-EG')} ج.م) — سينتج رصيد دائن (دفعة مقدمة) للمورد. تم التنفيذ وفق سياسة النظام.`;
     }
 
+    // YZ-48 (تقرير الاختبار 2026-12-06): كان ممكن نعمل سند صرف من الخزينة أو
+    // البنك بمبلغ أكبر من الرصيد المتاح، فيطلع رصيد الحساب سالب من غير أي تنبيه.
+    // نمنع الصرف اللي مالوش غطاء ونقول الرصيد المتاح بالظبط.
+    if (params.paymentMethod === 'cash' || params.paymentMethod === 'bank') {
+      const payAcc = db.accounts.find(a => a.id === creditAcc);
+      const available = payAcc?.currentBalance || 0;
+      if (amountEGP > available + 0.01) {
+        const accLabel = params.paymentMethod === 'cash'
+          ? 'الخزينة الرئيسية'
+          : (selectedBank ? `البنك ${selectedBank.bankName}` : 'البنك');
+        return {
+          success: false,
+          error: `سند الصرف (${amountEGP.toLocaleString('ar-EG')} ج.م) أكبر من رصيد ${accLabel} المتاح (${available.toLocaleString('ar-EG')} ج.م). قلّل المبلغ، أو اختر حساب تاني، أو سجّل الإيداع/التحصيل الأول.`,
+        };
+      }
+    }
+
     const journalLines = [
       {
         id: '',
@@ -4925,9 +4942,29 @@ export class WorkflowService {
     let creditAcc: string;
     if (params.paymentMethod === 'bank') {
       const bank = params.bankAccountId ? db.bankAccounts.find(b => b.id === params.bankAccountId) : undefined;
+      // YZ-48: a bank id that does not exist used to fall back silently to 1102.
+      if (params.bankAccountId && !bank) {
+        return { success: false, error: 'الحساب البنكي المحدد غير موجود' };
+      }
       creditAcc = bank?.glAccountId || AccountingEngine.getMappedAccountId('bank_egp', 'acc-1102');
     } else {
       creditAcc = AccountingEngine.getMappedAccountId('cash_treasury', 'acc-1101');
+    }
+
+    // YZ-48 (تقرير الاختبار 2026-12-06): سند مصروف أكبر من رصيد الخزينة/البنك
+    // كان بيتسجل عادي ويطلّع الحساب سالب. نمنعه ونقول المتاح.
+    {
+      const payAcc = db.accounts.find(a => a.id === creditAcc);
+      const available = payAcc?.currentBalance || 0;
+      if (totalAmount > available + 0.01) {
+        const accLabel = params.paymentMethod === 'bank'
+          ? (db.bankAccounts.find(b => b.id === params.bankAccountId)?.bankName || 'البنك')
+          : 'الخزينة الرئيسية';
+        return {
+          success: false,
+          error: `سند المصروف (${totalAmount.toLocaleString('ar-EG')} ج.م) أكبر من رصيد ${accLabel} المتاح (${available.toLocaleString('ar-EG')} ج.م). قلّل المبلغ أو اختر حساب تاني.`,
+        };
+      }
     }
 
     const lines: JLine[] = [
