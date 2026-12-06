@@ -728,6 +728,17 @@ export class WorkflowService {
       belowCostApprovedBy = overGuard.userName || params.userName || 'غير معروف';
     }
 
+    // YZ-56: لا بيع لتشغيلة منتهية الصلاحية — بنفس خطة FIFO اللي المخزون هيتخصم
+    // بيها، فالتشغيلات اللي بتتفحص هي نفسها اللي هتخرج فعلًا.
+    for (const l of params.lines) {
+      const units = (Number(l.quantity) || 0) + (Number(l.freeQuantity) || 0);
+      if (units <= 0) continue;
+      if (itemsMap.get(l.itemId)?.itemType === 'service') continue;
+      const lineBatch = l.batchId ? db.batches.find(b => b.id === l.batchId)?.batchNumber : undefined;
+      const expired = InventoryEngine.expiredBatchViolation(l.itemId, stockSource === 'rep_custody' ? 'wh-local' : params.warehouseId, units, lineBatch, params.date);
+      if (expired) return { success: false, error: expired };
+    }
+
     params.lines.forEach((l, idx) => {
       // F17: the BONUS quantity is never priced — it is a separate zero-value
       // quantity that still leaves inventory and still hits COGS.

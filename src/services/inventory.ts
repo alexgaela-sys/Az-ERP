@@ -276,6 +276,36 @@ export class InventoryEngine {
   }
 
   /**
+   * YZ-56 (تقرير الاختبار 2026-12-06): منع بيع/تحويل تشغيلة منتهية الصلاحية.
+   *
+   * Uses the SAME FIFO plan the stock movement will consume, so the batches that
+   * are checked are exactly the batches that would leave the warehouse — an
+   * explicitly selected batch first, then FIFO. Returns the Arabic refusal (or
+   * undefined when every consumed batch is still valid on the business date).
+   */
+  public static expiredBatchViolation(
+    itemId: string,
+    warehouseId: string,
+    quantity: number,
+    specificBatchNumber?: string,
+    date?: string,
+  ): string | undefined {
+    const db = erpDb.getSnapshot();
+    const businessDate = String(date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const item = db.items.find(i => i.id === itemId);
+    const plan = this.planFifoConsumption(db, itemId, warehouseId, Number(quantity) || 0, specificBatchNumber);
+    for (const c of plan.consumes) {
+      const b = db.batches.find(x => x.itemId === itemId && x.warehouseId === warehouseId && x.batchNumber === c.batchNumber);
+      const expiry = String(b?.expiryDate || '').slice(0, 10);
+      if (expiry && expiry < businessDate) {
+        return `التشغيلة (${c.batchNumber}) من الصنف (${item?.nameAr || itemId}) منتهية الصلاحية بتاريخ ${expiry} — `
+          + `مش مسموح ببيعها أو تحويلها في ${businessDate}. استخدم تشغيلة سارية أو سجّل إتلاف/تسوية للمخزون المنتهي.`;
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * Compute default expiry date from the ITEM configuration (never a hardcoded 180 days).
    * Uses Item.expiryPeriodDays when the item tracks expiry; otherwise no expiry is set.
    */
@@ -574,6 +604,10 @@ export class InventoryEngine {
 
     const qty = Number(quantity) || 0;
     if (qty <= 0) return { success: false, error: 'كمية التحويل يجب أن تكون أكبر من صفر' };
+
+    // YZ-56: a transfer must not move an expired batch between warehouses either.
+    const expiredTransfer = this.expiredBatchViolation(itemId, sourceWarehouseId, qty, batchNumber, date);
+    if (expiredTransfer) return { success: false, error: expiredTransfer };
 
     const available = this.getItemBalance(itemId, sourceWarehouseId);
     if (available < qty) {
