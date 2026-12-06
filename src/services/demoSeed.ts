@@ -616,6 +616,32 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     return item.sellingPriceWholesale || item.sellingPriceRetail || 1;
   };
 
+  // ------------------------------------------------------- quality inspections
+  // YZ-58: a finished-goods batch cannot be sold before an approved QC report
+  // exists for it, so every production run gets its passing inspection here.
+  // Without this the quality gate refuses all seeded sales.
+  const producedBatches = erpDb
+    .getSnapshot()
+    .batches.filter(b => b.qualityStatus === 'pending' && (b.quantity || 0) > 0)
+    .filter(b => erpDb.getSnapshot().items.find(i => i.id === b.itemId)?.itemType === 'finished_product');
+  for (const batch of producedBatches) {
+    const res = WorkflowService.recordQualityInspectionWithRouting({
+      documentType: 'production_output',
+      documentNumber: batch.batchNumber,
+      itemId: batch.itemId,
+      batchNumber: batch.batchNumber,
+      inspectedQuantity: Math.round(batch.quantity || 0),
+      date: String(batch.productionDate || daysAgo(now, 10)).slice(0, 10),
+      inspectorName: 'مسؤول الجودة',
+      result: 'passed',
+      destination: 'saleable',
+      sourceWarehouseId: batch.warehouseId,
+      notes: 'فحص اعتماد التشغيلة قبل الصرف للبيع',
+      ...ACTOR,
+    });
+    steps.push({ step: `فحص جودة ${batch.batchNumber}`, ok: res.success, error: res.error });
+  }
+
   // --------------------------------------------------------- sales invoices
   const salesPlan: SalesPlan[] = [
     { customer: 'C-1001', channel: 'retail', days: 36, method: 'cash', lines: [{ itemId: 'item-fp-s1', qty: 480 }, { itemId: 'item-fp-d1', qty: 240 }] },
