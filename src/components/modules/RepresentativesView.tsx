@@ -48,6 +48,14 @@ export const RepresentativesView: React.FC = () => {
   const [showOpenCustodyModal, setShowOpenCustodyModal] = useState(false);
   const [showLoadModal, setShowLoadModal] = useState<RepresentativeCustody | null>(null);
   const [showReturnModal, setShowReturnModal] = useState<RepresentativeCustody | null>(null);
+  // YZ-61 — تسوية العهدة في حوار واحد واضح بدل prompt/confirm المتسلسلين.
+  const [settleModal, setSettleModal] = useState<RepresentativeCustody | null>(null);
+  const [settleCash, setSettleCash] = useState('0');
+  const [settleRefund, setSettleRefund] = useState('0');
+  const [settleAck, setSettleAck] = useState(false);
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [settleUnsold, setSettleUnsold] = useState<Array<{ itemId: string; remaining: number }>>([]);
+  const [settleResult, setSettleResult] = useState<string | null>(null);
 
   // ---------- Representative master data (F2) ----------
   const sessionRole = AuthService.getCurrentSession()?.user.role;
@@ -175,63 +183,79 @@ export const RepresentativesView: React.FC = () => {
     setShowReturnModal(null);
   };
 
-  const handleSettleCustody = (custodyId: string) => {
-    const cashInput = prompt('المبلغ النقدي المُسلَّم من المندوب عند التسوية — لا يمكن أن يتجاوز النقد الفعلي الذي جمعه من هذه العهدة (اتركه فارغاً أو صفراً إن لم يوجد):', '0');
-    if (cashInput === null) return;
-    const refundInput = prompt('مبلغ نقدي يُصرف من الخزينة للمندوب عند التسوية (رد/استرداد) — لا يمكن أن يتجاوز النقد المُسلَّم في نفس التسوية (صفر أو فارغ = لا يوجد):', '0');
-    if (refundInput === null) return;
-
-    const submit = (acknowledgeRemainingGoods: boolean) => WorkflowService.settleRepCustody({
-      custodyId,
-      cashCollected: Number(cashInput) > 0 ? Number(cashInput) : undefined,
-      cashRefunded: Number(refundInput) > 0 ? Number(refundInput) : undefined,
-      date: new Date().toISOString().split('T')[0],
-      acknowledgeRemainingGoods,
+  /** Unsold quantities still sitting with the rep on this custody (display only). */
+  const unsoldForCustody = (custodyId: string): Array<{ itemId: string; remaining: number }> => {
+    const byItem = new Map<string, number>();
+    db.custodyMovements.filter(m => m.custodyId === custodyId).forEach(m => {
+      const delta = m.movementType === 'loaded' ? m.quantity : -m.quantity;
+      byItem.set(m.itemId, (byItem.get(m.itemId) || 0) + delta);
     });
+    return Array.from(byItem.entries())
+      .filter(([, qty]) => Math.abs(qty) > 0.0001)
+      .map(([itemId, remaining]) => ({ itemId, remaining }));
+  };
 
-    let res = submit(false);
+  const openSettleModal = (custody: RepresentativeCustody) => {
+    setSettleModal(custody);
+    setSettleCash('0');
+    setSettleRefund('0');
+    setSettleAck(false);
+    setSettleError(null);
+    setSettleResult(null);
+    setSettleUnsold(unsoldForCustody(custody.id));
+  };
 
-    // QA-20: the service refuses to close a custody that still holds unsold
-    // goods. Offer return-to-stock / explicit acknowledgement — never silently.
-    if (!res.success && res.unsoldGoods && res.unsoldGoods.length > 0) {
-      const detail = res.unsoldGoods.map(u => {
-        const itm = db.items.find(i => i.id === u.itemId);
-        return `- ${itm?.nameAr || u.itemId}: ${u.remaining}`;
-      }).join('\n');
-      const choice = confirm(
-        `${res.error}\n\n${detail}\n\n` +
-        `هل تريد تسوية العهدة الآن مع الإقرار بهذه البضاعة غير المباعة؟\n` +
-        `ملاحظة محاسبية: الإقرار سيُرحّل قيمة البضاعة المتبقية من حساب العهد (1107) إلى مصروف/عجز العهدة — فلا يبقى رصيد محتجز بعد الإغلاق.\n` +
-        `اضغط "موافق" للإقرار، أو "إلغاء" للرجوع وإرجاع البضاعة للمخزون أولاً.`
-      );
-      if (!choice) return;
-      res = submit(true);
+  const handleSettleCustody = () => {
+    if (!settleModal) return;
+    setSettleError(null);
+    const cash = Number(settleCash) || 0;
+    const refund = Number(settleRefund) || 0;
+    if (cash < 0 || refund < 0) {
+      setSettleError('المبالغ لا تكون سالبة');
+      return;
     }
-
-    if (!res.success) {
-      alert(res.error || 'خطأ في تسوية العهدة');
+    if (refund > cash) {
+      setSettleError('المبلغ المصروف للمندوب لا يمكن أن يتجاوز النقد المُسلَّم منه في نفس التسوية');
       return;
     }
 
-    // F21/T-02: show what the settlement ACTUALLY did to the treasury.
+    const res = WorkflowService.settleRepCustody({
+      custodyId: settleModal.id,
+      cashCollected: cash > 0 ? cash : undefined,
+      cashRefunded: refund > 0 ? refund : undefined,
+      date: new Date().toISOString().split('T')[0],
+      acknowledgeRemainingGoods: settleAck,
+    });
+
+    if (!res.success) {
+      // QA-20: the service refuses to close a custody that still holds unsold
+      // goods. The dialog shows them and offers the explicit acknowledgement
+      // (with the accounting effect spelled out) — never via a browser confirm
+      // the user can dismiss by reflex.
+      if (res.unsoldGoods && res.unsoldGoods.length > 0) setSettleUnsold(res.unsoldGoods);
+      setSettleError(res.error || 'تعذر تنفيذ التسوية');
+      return;
+    }
+
     const remaining = (res.reconciliation || []).filter(r => Math.abs(r.remaining) > 0.0001);
     const collected = res.cashCollected || 0;
     const refunded = res.cashRefunded || 0;
-    alert(
-      `تمت تسوية العهدة${res.warning ? ' مع تنبيه' : ''}.\n` +
-      `نقد سلّمه المندوب: ${collected.toFixed(2)} ج.م` +
-      (collected > 0
-        ? ` — مُسجَّل في الخزينة منذ لحظة البيع النقدي من العهدة، فلا يُعاد ترحيله (بلا قيد مكرر وبلا رصيد سالب في 1107).\n`
-        : '\n') +
-      `نقد صُصرف للمندوب: ${refunded.toFixed(2)} ج.م — حركة الخزينة الناتجة عن التسوية: ${(res.treasuryDelta || 0).toFixed(2)} ج.م.\n` +
-      (res.shortageWriteOff
+    setSettleResult(
+      `تمت تسوية العهدة${res.warning ? ' مع تنبيه' : ''}.\n`
+      + `نقد سلّمه المندوب: ${collected.toFixed(2)} ج.م`
+      + (collected > 0
+        ? ' — مُسجَّل في الخزينة منذ لحظة البيع النقدي من العهدة، فلا يُعاد ترحيله (بلا قيد مكرر وبلا رصيد سالب في 1107).\n'
+        : '\n')
+      + `نقد صُرف للمندوب: ${refunded.toFixed(2)} ج.م — حركة الخزينة الناتجة عن التسوية: ${(res.treasuryDelta || 0).toFixed(2)} ج.م.\n`
+      + (res.shortageWriteOff
         ? `إقرار بضاعة متبقية: تُرحّل قيمتها ${res.shortageWriteOff.amount.toFixed(2)} ج.م من 1107 إلى مصروف عجز العهدة (قيد CUST-SHORTAGE).\n`
-        : '') +
-      (res.warning ? `تنبيه: ${res.warning}\n` : '') +
-      (remaining.length
+        : '')
+      + (res.warning ? `تنبيه: ${res.warning}\n` : '')
+      + (remaining.length
         ? `تنبيه: توجد كميات غير مُسددة في ${remaining.length} صنف — راجع كشف التسوية.`
         : 'لا توجد كميات غير مُسددة — التسوية متوازنة.')
     );
+    setSettleUnsold([]);
   };
 
   // Representative Profitability calculation
@@ -578,7 +602,7 @@ export const RepresentativesView: React.FC = () => {
                                 إرجاع بضاعة
                               </button>
                               <button
-                                onClick={() => handleSettleCustody(cust.id)}
+                                onClick={() => openSettleModal(cust)}
                                 className="px-2 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold rounded-lg text-xs"
                               >
                                 تسوية العهدة
@@ -819,6 +843,110 @@ export const RepresentativesView: React.FC = () => {
               >
                 تأكيد الإرجاع للمستودع
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* YZ-61 — تسوية عهدة المندوب: حوار واحد كامل بدل prompt/confirm */}
+      {settleModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[92vh] overflow-y-auto p-6 text-right space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">
+                تسوية عهدة {settleModal.custodyNumber}
+              </h3>
+              <button onClick={() => setSettleModal(null)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <div className="text-xs text-slate-600">
+              المندوب:{' '}
+              <span className="font-bold text-slate-900">
+                {reps.find(r => r.id === settleModal.repId)?.name || settleModal.repId}
+              </span>
+              {' '}— تاريخ الفتح: <span className="font-mono">{settleModal.openDate}</span>
+            </div>
+
+            {settleResult ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-[12px] text-emerald-900 whitespace-pre-wrap leading-6">
+                {settleResult}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">نقد سلّمه المندوب من العهدة</label>
+                    <input
+                      type="number" min="0" step="0.01"
+                      value={settleCash}
+                      onChange={(e) => setSettleCash(e.target.value)}
+                      className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      لا يمكن أن يتجاوز النقد الفعلي الذي جمعه من هذه العهدة. اتركه صفرًا لو مفيش نقد.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">نقد يُصرف للمندوب (رد/استرداد)</label>
+                    <input
+                      type="number" min="0" step="0.01"
+                      value={settleRefund}
+                      onChange={(e) => setSettleRefund(e.target.value)}
+                      className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      لا يمكن أن يتجاوز النقد المُسلَّم في نفس التسوية.
+                    </p>
+                  </div>
+                </div>
+
+                {settleUnsold.length > 0 && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 space-y-2">
+                    <p className="text-xs font-bold text-amber-900">
+                      بضاعة لسه مع المندوب في هذه العهدة:
+                    </p>
+                    <ul className="text-[12px] text-amber-900 space-y-1">
+                      {settleUnsold.map(u => (
+                        <li key={u.itemId} className="flex items-center justify-between">
+                          <span>{db.items.find(i => i.id === u.itemId)?.nameAr || u.itemId}</span>
+                          <span className="font-mono font-bold">{u.remaining}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <label className="flex items-start gap-2 text-[11px] text-amber-900 font-semibold cursor-pointer">
+                      <input type="checkbox" checked={settleAck} onChange={(e) => setSettleAck(e.target.checked)} className="mt-0.5" />
+                      <span>
+                        أقرّ بإغلاق العهدة مع بقاء هذه البضاعة مع المندوب. محاسبيًا: تُرحّل قيمتها من حساب العهد (1107)
+                        إلى مصروف/عجز العهدة، فلا يبقى رصيد محتجز بعد الإغلاق.
+                        <span className="block font-medium mt-0.5">الأفضل: «إرجاع بضاعة» للمخزون الأول قبل التسوية.</span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {settleError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-[12px] text-rose-800 font-semibold whitespace-pre-wrap">
+                    {settleError}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                onClick={() => setSettleModal(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+              >
+                {settleResult ? 'إغلاق' : 'إلغاء'}
+              </button>
+              {!settleResult && (
+                <button
+                  onClick={handleSettleCustody}
+                  className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md"
+                >
+                  تنفيذ التسوية
+                </button>
+              )}
             </div>
           </div>
         </div>
