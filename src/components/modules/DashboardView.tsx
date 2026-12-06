@@ -10,6 +10,7 @@ import { SettingsService } from '../../services/settings';
 import { PageHeader, SectionCard, EmptyState, formatEGP, formatNum } from '../ui';
 import { MonthlyRevenueChart } from '../charts/MonthlyRevenueChart';
 import { runAnalystChecks, AnalystCheckResult, AnalystLink } from '../../services/analystChecks';
+import type { Drilldown } from '../../services/drilldown';
 import { computeMonthlySales, monthAdd, monthLabelAr } from '../../services/salesAnalysis';
 import { explainAnalystNotes, canAutoRunAiExplain } from '../../services/analystExplain';
 import { useDbVersion } from '../../hooks/useDbVersion';
@@ -34,6 +35,12 @@ function linkTabFor(link?: AnalystLink): string | null {
   }
 }
 
+/** How many documents this note points at (shown on the open button). */
+function ids0(n: AnalystCheckResult): number {
+  const docs = n.documents && n.documents.length ? n.documents : (n.link ? [n.link] : []);
+  return docs.length;
+}
+
 const SEVERITY_TONE: Record<AnalystCheckResult['severity'], string> = {
   high: 'bg-rose-50/70 border-rose-200 text-rose-950',
   warn: 'bg-amber-50/70 border-amber-200 text-amber-950',
@@ -43,7 +50,7 @@ const SEVERITY_TONE: Record<AnalystCheckResult['severity'], string> = {
 
 interface DashboardViewProps {
   /** ITEM 18 — optional sub-target lets cards deep-link into a specific report. */
-  onNavigateTab: (tab: string, sub?: string) => void;
+  onNavigateTab: (tab: string, sub?: string, drilldown?: Drilldown) => void;
   openTestRunner: () => void;
 }
 
@@ -59,7 +66,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
   // services/analystExplain.ts) — these code-generated notes are already
   // complete Egyptian-Arabic sentences on their own and are what's shown
   // whenever the AI layer isn't configured, is rate-limited, or fails.
-  const analystBaseNotes = React.useMemo(() => runAnalystChecks(db), [db]);
+  // dbVersion: the snapshot object never changes identity, so a memo keyed on
+  // [db] alone would freeze the indicators at whatever the system looked like
+  // on first render.
+  const analystBaseNotes = React.useMemo(() => runAnalystChecks(db), [db, dbVersion]);
   const [analystAi, setAnalystAi] = React.useState<{
     loading: boolean;
     summary: string | null;
@@ -742,10 +752,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
                   <span className="leading-relaxed">{n.text}</span>
                   {tab && (
                     <button
-                      onClick={() => onNavigateTab(tab)}
+                      onClick={() => {
+                        const docs = (n.documents && n.documents.length ? n.documents : (n.link ? [n.link] : []));
+                        const ids = docs.filter(d => d.kind === (n.link?.kind || docs[0]?.kind)).map(d => d.id);
+                        onNavigateTab(tab, undefined, {
+                          tab,
+                          kind: n.link?.kind || docs[0]?.kind || '',
+                          ids,
+                          label: n.text.length > 90 ? `${n.text.slice(0, 90)}…` : n.text,
+                        });
+                      }}
                       className="shrink-0 font-black hover:underline flex items-center gap-1"
                     >
-                      فتح <ArrowLeft className="w-3 h-3" />
+                      فتح {ids0(n) ? `(${ids0(n)})` : ''}<ArrowLeft className="w-3 h-3" />
                     </button>
                   )}
                 </div>

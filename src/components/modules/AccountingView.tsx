@@ -13,8 +13,14 @@ import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
 import { useDbVersion } from '../../hooks/useDbVersion';
+import type { Drilldown } from '../../services/drilldown';
 
-export const AccountingView: React.FC = () => {
+interface DrilldownProps {
+  drilldown?: Drilldown | null;
+  onClearDrilldown?: () => void;
+}
+
+export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldown }) => {
   const db = erpDb.getSnapshot();
   // erpDb mutates this same object in place, so memo dependencies on db arrays
   // never change on their own — the version is what makes them recompute.
@@ -23,8 +29,17 @@ export const AccountingView: React.FC = () => {
   const [showAddJvModal, setShowAddJvModal] = useState(false);
   const [selectedJvDetails, setSelectedJvDetails] = useState<JournalEntry | null>(null);
 
+  // Smart-Analyst drilldown: only the journal entries the note was about.
+  const drillIds = drilldown && drilldown.tab === 'accounting' && drilldown.kind === 'journal_entry'
+    ? new Set(drilldown.ids)
+    : new Set<string>();
+  const drillActive = drillIds.size > 0;
+
   // Fix 1 (speed-fix list): journal entries, newest-first, memoized + paged.
-  const reversedJournalEntries = useMemo(() => db.journalEntries.slice().reverse(), [db.journalEntries]);
+  const reversedJournalEntries = useMemo(() => {
+    const list = db.journalEntries.slice().reverse();
+    return drillIds.size > 0 ? list.filter(jv => drillIds.has(jv.id)) : list;
+  }, [db.journalEntries, dbVersion, drilldown]);
   const { pageItems: pagedJournalEntries, page: journalsPage, setPage: setJournalsPage, pageCount: journalsPageCount } = usePagination(reversedJournalEntries, 50);
 
   // General Ledger Filters (Requirement 6)
@@ -374,6 +389,18 @@ export const AccountingView: React.FC = () => {
 
   return (
     <div className="space-y-6 text-right">
+      {drillActive && (
+        <div className="flex items-start justify-between gap-3 rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs text-amber-950">
+          <div>
+            <div className="font-black">مفلتر على مستندات ملاحظة المحلل الذكي ({drillIds.size})</div>
+            <div className="mt-0.5 leading-relaxed">{drilldown?.label}</div>
+          </div>
+          <button onClick={onClearDrilldown} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-bold hover:bg-amber-100">
+            إلغاء الفلتر
+          </button>
+        </div>
+      )}
+
       {/* YZ open-items #6: new empty company — no chart of accounts yet */}
       {db.accounts.length === 0 && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">

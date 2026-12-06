@@ -16,6 +16,7 @@ import { Skeleton } from './components/ui';
 // code-split with React.lazy so only the screen the user actually opens is
 // downloaded. Each is a named export, so lazy's dynamic import is mapped to
 // the default-export shape it expects.
+import type { Drilldown } from './services/drilldown';
 import { DashboardView } from './components/modules/DashboardView';
 import type { ReportType } from './components/modules/ReportsView';
 const ProductsMasterView = lazy(() => import('./components/modules/ProductsMasterView').then(m => ({ default: m.ProductsMasterView })));
@@ -61,6 +62,8 @@ export function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   // ITEM 18 — contextual sub-target (e.g. dashboard card → a specific report).
   const [reportsSub, setReportsSub] = useState<ReportType | undefined>(undefined);
+  /** Documents a Smart-Analyst note was about; the target screen filters on it. */
+  const [drilldown, setDrilldown] = useState<Drilldown | null>(null);
   const [isTestRunnerOpen, setIsTestRunnerOpen] = useState(false);
   const [currentRole, setCurrentRole] = useState<RoleName>(() => {
     const session = AuthService.getCurrentSession();
@@ -229,8 +232,9 @@ export function App() {
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto animate-fade-in">
           {activeTab === 'dashboard' && (
             <DashboardView
-              onNavigateTab={(tab, sub) => {
+              onNavigateTab={(tab, sub, drill) => {
                 setReportsSub(sub as ReportType | undefined);
+                setDrilldown(drill ?? null);
                 setActiveTab(tab as NavTab);
               }}
               openTestRunner={() => setIsTestRunnerOpen(true)}
@@ -242,9 +246,9 @@ export function App() {
               (instant on every later visit — the browser caches the chunk). */}
           <Suspense fallback={<Skeleton />}>
             {activeTab === 'items' && <ProductsMasterView />}
-            {activeTab === 'sales' && <SalesView />}
+            {activeTab === 'sales' && <SalesView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
             {activeTab === 'cashier' && <CashierView />}
-            {activeTab === 'purchasing' && <PurchasingView />}
+            {activeTab === 'purchasing' && <PurchasingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
             {activeTab === 'inventory' && <InventoryView />}
             {activeTab === 'manufacturing' && <ManufacturingView />}
             {activeTab === 'quality' && <QualityView />}
@@ -258,7 +262,7 @@ export function App() {
             {activeTab === 'cheques' && <ChequesView />}
             {activeTab === 'expenses' && <ExpensesView />}
             {activeTab === 'payroll' && <PayrollView />}
-            {activeTab === 'accounting' && <AccountingView />}
+            {activeTab === 'accounting' && <AccountingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
             {activeTab === 'opening' && <OpeningBalancesView />}
             {activeTab === 'reports' && (
               <ReportsView

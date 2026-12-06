@@ -10,6 +10,7 @@ import { erpDb } from '../../services/db';
 import { WorkflowService } from '../../services/workflows';
 import { PaymentMethod } from '../../types/erp';
 import { code39Svg } from '../barcode/code39';
+import type { Drilldown } from '../../services/drilldown';
 
 /** Opens a print-ready window with one Code 39 label per unit received
  *  (capped per line to keep the print job manageable), so warehouse staff
@@ -63,7 +64,12 @@ function printPurchaseBarcodeLabels(
   win.document.close();
 }
 
-export const PurchasingView: React.FC = () => {
+interface DrilldownProps {
+  drilldown?: Drilldown | null;
+  onClearDrilldown?: () => void;
+}
+
+export const PurchasingView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldown }) => {
   const db = erpDb.getSnapshot();
   const [showCreateModal, setShowCreateModal] = useState(false);
   // YZ-49 (بند 10): when set, the form edits this posted purchase invoice.
@@ -378,7 +384,14 @@ export const PurchasingView: React.FC = () => {
     };
   });
 
+  // Smart-Analyst drilldown: only the invoices the note was about.
+  const drillIds = drilldown && drilldown.tab === 'purchasing' && drilldown.kind === 'purchase_invoice'
+    ? new Set(drilldown.ids)
+    : new Set<string>();
+  const drillActive = drillIds.size > 0;
+
   const filteredInvoices = db.purchaseInvoices.filter(inv => {
+    if (drillIds.size > 0 && !drillIds.has(inv.id)) return false;
     const sup = db.suppliers.find(s => s.id === inv.supplierId);
     const text = `${inv.invoiceNumber} ${sup?.name || ''} ${inv.reference || ''}`.toLowerCase();
     return text.includes(searchQuery.toLowerCase());
@@ -389,6 +402,18 @@ export const PurchasingView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {drillActive && (
+        <div className="flex items-start justify-between gap-3 rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs text-amber-950">
+          <div>
+            <div className="font-black">مفلتر على مستندات ملاحظة المحلل الذكي ({drillIds.size})</div>
+            <div className="mt-0.5 leading-relaxed">{drilldown?.label}</div>
+          </div>
+          <button onClick={onClearDrilldown} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-bold hover:bg-amber-100">
+            إلغاء الفلتر
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>

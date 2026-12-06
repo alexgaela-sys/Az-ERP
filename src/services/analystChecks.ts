@@ -51,6 +51,10 @@ export interface AnalystCheckResult {
    *  this, but it is also what's shown when the AI is unavailable. */
   text: string;
   link?: AnalystLink;
+  /** Every document this note is about. `link` stays as the primary one for
+   *  older callers; the dashboard uses this list to open the target screen
+   *  filtered to exactly these records. */
+  documents?: AnalystLink[];
 }
 
 const EGP = (n: number) => Math.round(n).toLocaleString('ar-EG');
@@ -786,5 +790,10 @@ export function runAnalystChecks(db: ERPDatabaseSchema): AnalystCheckResult[] {
     ...checkFxDeviation(db),
     ...checkLedgerReconciliation(db),
   ];
-  return all.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  const sorted = all.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  // Guarantee every note carries a document list: the primary link when the
+  // check didn't enumerate more (multi-document checks fill `documents`).
+  return sorted.map(r => (r.documents && r.documents.length
+    ? r
+    : { ...r, documents: r.link ? [r.link] : [] }));
 }

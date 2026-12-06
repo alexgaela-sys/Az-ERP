@@ -17,8 +17,14 @@ import { WithholdingSummary } from '../withholdingSummary';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
 import { useDbVersion } from '../../hooks/useDbVersion';
+import type { Drilldown } from '../../services/drilldown';
 
-export const SalesView: React.FC = () => {
+interface DrilldownProps {
+  drilldown?: Drilldown | null;
+  onClearDrilldown?: () => void;
+}
+
+export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldown }) => {
   const db = erpDb.getSnapshot();
   // erpDb mutates this same object in place, so memo dependencies on db arrays
   // never change on their own — the version is what makes them recompute.
@@ -389,8 +395,16 @@ export const SalesView: React.FC = () => {
   // keyed on exactly the inputs that can change their result. Previously
   // this filtered db.salesInvoices and then re-filtered the result 5 more
   // times on every single render, even when nothing relevant changed.
+  // Smart-Analyst drilldown: when a note sends us here, show exactly the
+  // invoices it was about (owner request, 2026-12-06).
+  const drillIds = drilldown && drilldown.tab === 'sales' && drilldown.kind === 'sales_invoice'
+    ? new Set(drilldown.ids)
+    : new Set<string>();
+  const drillActive = drillIds.size > 0;
+
   const { filteredInvoices, invoiceTotalsByCurrency, cancelledCount, localFiltered, exportFiltered } = useMemo(() => {
     const filtered = db.salesInvoices.filter(inv => {
+      if (drillIds.size > 0 && !drillIds.has(inv.id)) return false;
       const cust = db.customers.find(c => c.id === inv.customerId);
       const text = `${inv.invoiceNumber} ${cust?.name || ''}`.toLowerCase();
       if (!text.includes(searchQuery.toLowerCase())) return false;
@@ -422,7 +436,7 @@ export const SalesView: React.FC = () => {
       localFiltered: filtered.filter(i => i.channel !== 'export'),
       exportFiltered: filtered.filter(i => i.channel === 'export'),
     };
-  }, [db.salesInvoices, db.customers, searchQuery, filterChannel, filterCurrency, dbVersion]);
+  }, [db.salesInvoices, db.customers, searchQuery, filterChannel, filterCurrency, dbVersion, drilldown]);
 
   // Totals above (invoiceTotalsByCurrency, localFiltered, exportFiltered) are
   // computed from the FULL filtered set — only the table below is paged.
@@ -430,6 +444,18 @@ export const SalesView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {drillActive && (
+        <div className="flex items-start justify-between gap-3 rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs text-amber-950">
+          <div>
+            <div className="font-black">مفلتر على مستندات ملاحظة المحلل الذكي ({drillIds.size})</div>
+            <div className="mt-0.5 leading-relaxed">{drilldown?.label}</div>
+          </div>
+          <button onClick={onClearDrilldown} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-amber-300 font-bold hover:bg-amber-100">
+            إلغاء الفلتر
+          </button>
+        </div>
+      )}
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
