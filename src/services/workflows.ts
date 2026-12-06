@@ -2237,7 +2237,15 @@ export class WorkflowService {
       }
     }
 
-    const channel = customer.customerType === 'export' ? 'export' : (customer.customerType === 'wholesale' ? 'wholesale' : 'retail');
+    // The channel decides which revenue and receivable accounts the reversal
+    // hits, so it must come from the ORIGINAL INVOICE whenever the return is
+    // linked to one. Reading the customer's CURRENT type instead meant a
+    // wholesale invoice (revenue posted to 4102) was reversed into 4101 (retail)
+    // as soon as the customer's type was anything but wholesale — 4102 stayed
+    // overstated, 4101 understated, and the per-channel profitability report was
+    // wrong by exactly that amount. The customer type is only the fallback for a
+    // return with no original invoice.
+    let channel: 'retail' | 'wholesale' | 'export' = customer.customerType === 'export' ? 'export' : (customer.customerType === 'wholesale' ? 'wholesale' : 'retail');
     // A linked return inherits the original invoice's historical rate (never
     // the current company rate — that would revalue posted history). The
     // exception path must be handed an explicit rate for a USD customer.
@@ -2251,6 +2259,9 @@ export class WorkflowService {
     if (params.invoiceId) {
       const invoice = db.salesInvoices.find(i => i.id === params.invoiceId);
       if (!invoice) return { success: false, error: 'فاتورة البيع الأصلية غير موجودة' };
+      // Reverse the accounts the invoice itself was posted on, not the accounts
+      // its customer would be posted on today.
+      if (invoice.channel) channel = invoice.channel;
       if (invoice.currency === 'USD' && customer.currency !== 'USD') {
         return {
           success: false,
@@ -2366,6 +2377,9 @@ export class WorkflowService {
     const returnNumber = nextDocNumber(erpDb.getSnapshot() as unknown as Record<string, unknown>, 'salesReturns', 'SRET', 5, 'returnNumber');
 
     // Reversal journal: Dr Revenue (net) + Dr VAT Output | Cr Receivable
+    // `channel` is the ORIGINAL invoice's channel for a linked return (see
+    // above), so the revenue reversal lands on the same 4101/4102/4103 account
+    // the sale credited and the channel profitability report stays balanced.
     const revAcc = AccountingEngine.getMappedAccountId(
       channel === 'export' ? 'sales_export_revenue' : channel === 'wholesale' ? 'sales_wholesale_revenue' : 'sales_retail_revenue',
       channel === 'export' ? 'acc-4103' : channel === 'wholesale' ? 'acc-4102' : 'acc-4101'
