@@ -13,6 +13,8 @@ import {
   AccrualDocument,
   FiscalYearClose,
   FixedAsset,
+  Partner,
+  PartnerMovement,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -156,6 +158,9 @@ export interface ERPDatabaseSchema {
   fiscalYearCloses: FiscalYearClose[];
   /** YZ-65 — سجل الأصول الثابتة وإهلاكها. */
   fixedAssets: FixedAsset[];
+  /** YZ-66 — الشركاء وحركات جاري حساباتهم. */
+  partners: Partner[];
+  partnerMovements: PartnerMovement[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -489,6 +494,10 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
   // Fixed assets (YZ-65)
   accumulated_depreciation: 'acc-1299',
   depreciation_expense: 'acc-6110',
+
+  // Partners (YZ-66)
+  partners_current: 'acc-3105',
+  partners_drawings: 'acc-3106',
 
   // Expenses
   expenses_default: 'acc-6101',
@@ -1463,6 +1472,8 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     accruals: [],
     fiscalYearCloses: [],
     fixedAssets: [],
+    partners: [],
+    partnerMovements: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
@@ -1588,6 +1599,10 @@ export function applyFullChartMigration(
   // YZ-65 — نتيجة استبعاد/بيع أصل ثابت (مش فروق عملة، ومش إيراد بيع سكراب).
   add(A('4106', 'أرباح بيع واستبعاد أصول ثابتة', 'Gain on Disposal of Fixed Assets', 'Other Income', 'acc-4', 2));
   add(A('7102', 'خسائر بيع واستبعاد أصول ثابتة', 'Loss on Disposal of Fixed Assets', 'Other Expenses', 'acc-7', 2));
+  // YZ-66 — جاري الشركاء والمسحوبات: 3105 رصيد الشريك، و3106 مسحوباته (حساب
+  // مقابل بيقلّل حقوق الملكية لحد ما يتقفل على 3105).
+  add(A('3105', 'جاري الشركاء', "Partners' Current Accounts", 'Equity', 'acc-3', 2));
+  add(A('3106', 'مسحوبات الشركاء', "Partners' Drawings", 'Equity', 'acc-3', 2));
   add(A('6111', 'فوائد القروض والأقساط', 'Loan Interest', 'Operating Expenses', 'acc-6', 2));
   add(A('6112', 'الدعم الاجتماعي والمساعدات', 'Social Support', 'Operating Expenses', 'acc-6', 2));
   add(A('6113', 'الرسوم الدراسية', 'Tuition Fees', 'Operating Expenses', 'acc-6', 2));

@@ -1065,6 +1065,44 @@ export interface FixedAsset {
   createdAt: string;
 }
 
+/**
+ * YZ-66 — الشركاء وجاري حساباتهم والمسحوبات.
+ * كل حركة شريك بتترحّل قيد في الدفاتر: إيداع (دائن جاري الشريك)، مسحوبات
+ * (مدين مسحوبات الشركاء)، إقفال المسحوبات على جاري الشريك، وتوزيع أرباح
+ * (من الأرباح المحتجزة إلى جاري الشريك). رصيد كل شريك بيتحسب من حركاته.
+ */
+export type PartnerMovementType = 'deposit' | 'withdrawal' | 'drawing_close' | 'profit_share';
+
+export interface Partner {
+  id: string;
+  name: string;
+  /** نسبة الحصة في رأس المال (٪) — للعرض والتوزيع. */
+  sharePercent: number;
+  phone?: string;
+  active: boolean;
+  isTest?: boolean;
+  createdByName?: string;
+  createdAt: string;
+}
+
+export interface PartnerMovement {
+  id: string;
+  partnerId: string;
+  date: string;
+  type: PartnerMovementType;
+  amount: number;
+  method?: 'cash' | 'bank';
+  bankAccountId?: string;
+  description: string;
+  journalEntryId?: string;
+  journalEntryNumber?: string;
+  /** حركة إقفال المسحوبات: المسحوبات اللي اتقفلت بكده. */
+  drawingsClosed?: number;
+  isTest?: boolean;
+  createdByName?: string;
+  createdAt: string;
+}
+
 export interface CostCenter {
   id: string;
   code: string;

@@ -9,6 +9,8 @@ import { AccountingEngine } from '../../services/accounting';
 import { MasterDataService } from '../../services/masterData';
 import { YearCloseService } from '../../services/yearClose';
 import { FixedAssetService } from '../../services/fixedAssets';
+import { PartnerService } from '../../services/partners';
+import type { PartnerMovementType } from '../../types/erp';
 import { AuthService } from '../../services/auth';
 import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory, AccountCategory } from '../../types/erp';
 import { printDocument } from '../printUtils';
@@ -27,7 +29,7 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
   // erpDb mutates this same object in place, so memo dependencies on db arrays
   // never change on their own — the version is what makes them recompute.
   const dbVersion = useDbVersion();
-  const [activeTab, setActiveTab] = useState<'journals' | 'ledger' | 'chart' | 'periods' | 'fixed_assets'>('journals');
+  const [activeTab, setActiveTab] = useState<'journals' | 'ledger' | 'chart' | 'periods' | 'fixed_assets' | 'partners'>('journals');
   const [showAddJvModal, setShowAddJvModal] = useState(false);
   const [selectedJvDetails, setSelectedJvDetails] = useState<JournalEntry | null>(null);
 
@@ -346,6 +348,57 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
     setFaMsg(res.message || 'تم الاستبعاد');
   };
 
+  // YZ-66 — الشركاء وجاري حساباتهم والمسحوبات.
+  const partnerRows = useMemo(() => PartnerService.balances(), [dbVersion]);
+  const partnerMovements = useMemo(() => (db.partnerMovements || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 12), [dbVersion]);
+  const [showPartnerModal, setShowPartnerModal] = useState(false);
+  const [partnerName, setPartnerName] = useState('');
+  const [partnerShare, setPartnerShare] = useState('0');
+  const [partnerPhone, setPartnerPhone] = useState('');
+  const [movePartnerId, setMovePartnerId] = useState<string | null>(null);
+  const [moveType, setMoveType] = useState<PartnerMovementType>('deposit');
+  const [moveDate, setMoveDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [moveAmount, setMoveAmount] = useState('');
+  const [moveMethod, setMoveMethod] = useState<'cash' | 'bank'>('cash');
+  const [moveBankId, setMoveBankId] = useState('');
+  const [moveDesc, setMoveDesc] = useState('');
+  const [partnerMsg, setPartnerMsg] = useState<string | null>(null);
+  const [partnerErr, setPartnerErr] = useState<string | null>(null);
+
+  const handleCreatePartner = () => {
+    setPartnerMsg(null); setPartnerErr(null);
+    const res = PartnerService.createPartner({
+      name: partnerName, sharePercent: Number(partnerShare) || 0, phone: partnerPhone,
+      userId: sessionUser?.id, userName: sessionUser?.name,
+    });
+    if (!res.success) { setPartnerErr(res.error || 'تعذر تسجيل الشريك'); return; }
+    setShowPartnerModal(false); setPartnerName(''); setPartnerShare('0'); setPartnerPhone('');
+    setPartnerMsg(res.message || 'تم تسجيل الشريك');
+  };
+
+  const openPartnerMove = (partnerId: string, type: PartnerMovementType) => {
+    setMovePartnerId(partnerId); setMoveType(type); setMoveAmount(''); setMoveDesc(''); setPartnerErr(null);
+    setMoveDate(new Date().toISOString().split('T')[0]);
+  };
+
+  const handlePartnerMove = () => {
+    if (!movePartnerId) return;
+    setPartnerMsg(null); setPartnerErr(null);
+    const base = {
+      partnerId: movePartnerId, date: moveDate,
+      userId: sessionUser?.id, userName: sessionUser?.name,
+    };
+    const amount = Number(moveAmount) || 0;
+    const res =
+      moveType === 'deposit' ? PartnerService.deposit({ ...base, amount, method: moveMethod, bankAccountId: moveMethod === 'bank' ? moveBankId : undefined, description: moveDesc })
+      : moveType === 'withdrawal' ? PartnerService.withdraw({ ...base, amount, method: moveMethod, bankAccountId: moveMethod === 'bank' ? moveBankId : undefined, description: moveDesc })
+      : moveType === 'drawing_close' ? PartnerService.closeDrawings({ ...base, amount: amount || undefined, description: moveDesc })
+      : PartnerService.distributeProfit({ ...base, amount, description: moveDesc });
+    if (!res.success) { setPartnerErr(res.error || 'تعذر تنفيذ الحركة'); return; }
+    setMovePartnerId(null); setMoveAmount(''); setMoveDesc('');
+    setPartnerMsg(res.message || 'تم تنفيذ الحركة');
+  };
+
   // Requirement 6: General Ledger Computation from actual posted journal entries & lines
   const selectedLedgerAccount = db.accounts.find(a => a.id === ledgerAccountId);
 
@@ -617,6 +670,14 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
           }`}
         >
           الأصول الثابتة والإهلاك ({(db.fixedAssets || []).length})
+        </button>
+        <button
+          onClick={() => setActiveTab('partners')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeTab === 'partners' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          جاري الشركاء والمسحوبات ({(db.partners || []).length})
         </button>
       </div>
 
@@ -1403,6 +1464,198 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
               <button onClick={() => setDisposeAssetId(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
               <button onClick={handleDispose} disabled={disposeReason.trim().length < 3} className="px-5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs shadow-md disabled:opacity-40">تنفيذ الاستبعاد</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: PARTNERS (YZ-66) */}
+      {activeTab === 'partners' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-xs text-slate-800">جاري الشركاء والمسحوبات</h3>
+              <p className="text-[11px] text-slate-500">إيداع الشريك (3105)، مسحوباته (3106)، إقفال المسحوبات على جاري حسابه، وتوزيع الأرباح من 3102.</p>
+            </div>
+            <button onClick={() => { setShowPartnerModal(true); setPartnerErr(null); }} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white hover:bg-slate-800">
+              <Plus className="w-3.5 h-3.5" />
+              شريك جديد
+            </button>
+          </div>
+
+          {partnerMsg && <div className="m-3 rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-[11px] font-bold text-emerald-800">{partnerMsg}</div>}
+          {partnerErr && <div className="m-3 rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-800">{partnerErr}</div>}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3">
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">عدد الشركاء</span>
+              <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{partnerRows.length}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">إجمالي جاري الشركاء</span>
+              <div className="text-sm font-black font-mono text-emerald-800 mt-0.5">{partnerRows.reduce((s, r) => s + r.balance, 0).toLocaleString('ar-EG')}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">مسحوبات مفتوحة</span>
+              <div className="text-sm font-black font-mono text-rose-700 mt-0.5">{partnerRows.reduce((s, r) => s + r.openDrawings, 0).toLocaleString('ar-EG')}</div>
+            </div>
+            <div className="p-3 rounded-xl bg-white border border-slate-200">
+              <span className="text-[10px] text-slate-500 font-bold">مجموع الحصص</span>
+              <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{partnerRows.reduce((s, r) => s + r.sharePercent, 0).toLocaleString('ar-EG')}٪</div>
+            </div>
+          </div>
+
+          <table className="w-full text-right text-[11px]">
+            <thead className="bg-slate-100 text-slate-700 font-bold">
+              <tr>
+                <th className="p-2.5">الشريك</th>
+                <th className="p-2.5 text-center">الحصة</th>
+                <th className="p-2.5 text-center">إيداعات</th>
+                <th className="p-2.5 text-center">أرباح موزعة</th>
+                <th className="p-2.5 text-center">مسحوبات</th>
+                <th className="p-2.5 text-center">مقفول من المسحوبات</th>
+                <th className="p-2.5 text-center">مسحوبات مفتوحة</th>
+                <th className="p-2.5 text-center">رصيد جاري الشريك</th>
+                <th className="p-2.5 text-center">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {partnerRows.length === 0 && (
+                <tr><td colSpan={9} className="p-6 text-center text-slate-500">مفيش شركاء مسجلين لحد الآن</td></tr>
+              )}
+              {partnerRows.map(r => (
+                <tr key={r.partner.id} className="hover:bg-slate-50">
+                  <td className="p-2.5 text-slate-800 font-bold">{r.partner.name}{r.partner.phone ? <span className="text-slate-400 font-normal"> — {r.partner.phone}</span> : null}</td>
+                  <td className="p-2.5 text-center font-mono">{r.sharePercent.toLocaleString('ar-EG')}٪</td>
+                  <td className="p-2.5 text-center font-mono">{r.deposits.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{r.profitShares.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono text-rose-700">{r.drawings.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono">{r.drawingsClosed.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono text-amber-700">{r.openDrawings.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5 text-center font-mono font-black text-emerald-800">{r.balance.toLocaleString('ar-EG')}</td>
+                  <td className="p-2.5">
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                      <button onClick={() => openPartnerMove(r.partner.id, 'deposit')} className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">إيداع</button>
+                      <button onClick={() => openPartnerMove(r.partner.id, 'withdrawal')} className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-300 font-bold text-[10px]">مسحوبات</button>
+                      <button onClick={() => openPartnerMove(r.partner.id, 'drawing_close')} className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 font-bold text-[10px]">إقفال المسحوبات</button>
+                      <button onClick={() => openPartnerMove(r.partner.id, 'profit_share')} className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-300 font-bold text-[10px]">توزيع أرباح</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          {partnerMovements.length > 0 && (
+            <div className="border-t border-slate-200 p-3 space-y-1">
+              <span className="text-[11px] font-bold text-slate-700">آخر الحركات</span>
+              {partnerMovements.map(m => {
+                const p = db.partners.find(x => x.id === m.partnerId);
+                const label = m.type === 'deposit' ? 'إيداع' : m.type === 'withdrawal' ? 'مسحوبات' : m.type === 'drawing_close' ? 'إقفال مسحوبات' : 'توزيع أرباح';
+                return (
+                  <div key={m.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700">
+                    <span className="font-mono text-slate-500">{m.date}</span>
+                    <span className="font-bold">{p?.name || m.partnerId}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-bold">{label}</span>
+                    <span className="font-mono font-bold">{m.amount.toLocaleString('ar-EG')}</span>
+                    <span className="text-slate-500">{m.description}</span>
+                    <span className="font-mono text-slate-400">{m.journalEntryNumber}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Partner create dialog */}
+      {showPartnerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تسجيل شريك جديد</h3>
+              <button onClick={() => setShowPartnerModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">اسم الشريك</label>
+              <input type="text" value={partnerName} onChange={e => setPartnerName(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">نسبة الحصة (٪)</label>
+                <input type="number" value={partnerShare} onChange={e => setPartnerShare(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">الهاتف (اختياري)</label>
+                <input type="text" value={partnerPhone} onChange={e => setPartnerPhone(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+              </div>
+            </div>
+            {partnerErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{partnerErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setShowPartnerModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleCreatePartner} className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">حفظ الشريك</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Partner movement dialog */}
+      {movePartnerId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">
+                {moveType === 'deposit' ? 'إيداع شريك' : moveType === 'withdrawal' ? 'مسحوبات شريك' : moveType === 'drawing_close' ? 'إقفال مسحوبات الشريك' : 'توزيع أرباح على شريك'}
+              </h3>
+              <button onClick={() => setMovePartnerId(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            {(() => {
+              const row = partnerRows.find(r => r.partner.id === movePartnerId);
+              if (!row) return null;
+              return (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700">
+                  {row.partner.name} — رصيد جاري {row.balance.toLocaleString('ar-EG')} ج.م · مسحوبات مفتوحة {row.openDrawings.toLocaleString('ar-EG')} ج.م
+                </div>
+              );
+            })()}
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التاريخ</label>
+                <input type="date" value={moveDate} onChange={e => setMoveDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">{moveType === 'drawing_close' ? 'المبلغ (فاضي = كل المفتوح)' : 'المبلغ (ج.م)'}</label>
+                <input type="number" value={moveAmount} onChange={e => setMoveAmount(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+            </div>
+            {(moveType === 'deposit' || moveType === 'withdrawal') && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">الطريقة</label>
+                  <select value={moveMethod} onChange={e => setMoveMethod(e.target.value as 'cash' | 'bank')} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                    <option value="cash">خزينة</option>
+                    <option value="bank">بنك</option>
+                  </select>
+                </div>
+                {moveMethod === 'bank' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">الحساب البنكي</label>
+                    <select value={moveBankId} onChange={e => setMoveBankId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                      <option value="">— اختر —</option>
+                      {db.bankAccounts.filter(b => b.active !== false).map(b => <option key={b.id} value={b.id}>{b.bankName} ({b.accountNumber})</option>)}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">البيان</label>
+              <input type="text" value={moveDesc} onChange={e => setMoveDesc(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+            </div>
+            {partnerErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{partnerErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setMovePartnerId(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handlePartnerMove} className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">تنفيذ وترحيل القيد</button>
             </div>
           </div>
         </div>
