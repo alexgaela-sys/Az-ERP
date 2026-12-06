@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { PromptDialog } from '../PromptDialog';
 import { useModuleWriteAccess } from '../../hooks/usePermissions';
 import { 
   Factory, Plus, Play, CheckCircle2, AlertCircle, 
@@ -58,6 +59,15 @@ export const ManufacturingView: React.FC = () => {
   const [recoverLines, setRecoverLines] = useState<Array<{ materialItemId: string; quantity: number }>>([]);
   const [recoverReason, setRecoverReason] = useState('');
   const [recoverError, setRecoverError] = useState<string | null>(null);
+  // Partial close of a production order: the reason and the material summary
+  // live in one in-app dialog (see handleCloseOrder).
+  const [partialClose, setPartialClose] = useState<{
+    orderId: string;
+    orderNumber: string;
+    message: string;
+    recon: Array<{ materialItemId: string; itemNameAr: string; remainderQuantity: number }>;
+  } | null>(null);
+  const [partialError, setPartialError] = useState<string | null>(null);
 
   // ---------- BOM management (F1) ----------
   const sessionRole = AuthService.getCurrentSession()?.user.role;
@@ -360,30 +370,34 @@ export const ManufacturingView: React.FC = () => {
       alert(full.error || 'خطأ في إغلاق أمر الإنتاج');
       return;
     }
-    if (!confirm(`${full.error}\n\nهل تريد المتابعة بالإغلاق الجزئي؟`)) return;
-
+    // Report bug 7 / recommendation 6: this used confirm() then prompt(), and the
+    // native prompt dropped the reason input, so a partial close could never be
+    // completed. The whole decision is one in-app dialog now: the engine's
+    // message and the per-material remainder shown inline, reason required.
     const recon = ManufacturingEngine.getMaterialReconciliation(orderId)
       .filter(r => r.remainderQuantity > 0);
-    const summary = recon.length
-      ? `\n\nالمطلوب تصرّفه لكل مادة (مصروف − مستهلك):\n${recon
-          .map(r => `• ${r.itemNameAr}: إرجاع ${r.remainderQuantity} من وحدة الأساس`)
-          .join('\n')}`
-      : '';
-    const reason = prompt(`سبب الإغلاق الجزئي (إلزامي ويُحفظ بسجل الأمر):${summary}`)?.trim();
-    if (!reason) {
-      alert('تم إلغاء الإغلاق: لا يمكن إغلاق أمر الإنتاج جزئيًا بدون سبب صريح.');
-      return;
-    }
+    setPartialError(null);
+    setPartialClose({
+      orderId,
+      orderNumber: db.productionOrders.find(o => o.id === orderId)?.orderNumber || orderId,
+      message: full.error || '',
+      recon,
+    });
+  };
 
-    const res = ManufacturingEngine.closeProductionOrder(orderId, 'usr-admin', 'مدير الإنتاج', {
+  const submitPartialClose = (reason: string) => {
+    if (!partialClose) return;
+    const res = ManufacturingEngine.closeProductionOrder(partialClose.orderId, 'usr-admin', 'مدير الإنتاج', {
       mode: 'partial',
       reason,
-      dispositions: recon.map(r => ({ materialItemId: r.materialItemId, returnQuantity: r.remainderQuantity })),
+      dispositions: partialClose.recon.map(r => ({ materialItemId: r.materialItemId, returnQuantity: r.remainderQuantity })),
     });
     if (!res.success) {
-      alert(res.error || 'خطأ في إغلاق أمر الإنتاج');
+      setPartialError(res.error || 'خطأ في إغلاق أمر الإنتاج');
       return;
     }
+    setPartialClose(null);
+    setPartialError(null);
     alert('تم الإغلاق الجزئي وإرجاع الخامات غير المستهلكة إلى تشغيلاتها الأصلية.');
   };
 
@@ -1655,6 +1669,35 @@ export const ManufacturingView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <PromptDialog
+        open={!!partialClose}
+        title={`إغلاق جزئي لأمر الإنتاج ${partialClose?.orderNumber || ''}`}
+        description={
+          <>
+            <p className="text-rose-700 font-semibold">{partialClose?.message}</p>
+            <p>الأمر هيتقفل بكمية إنتاج أقل من المخطط، والخامات غير المستهلكة هترجع لتشغيلاتها الأصلية:</p>
+            {partialClose && partialClose.recon.length > 0 ? (
+              <ul className="list-disc pr-5 space-y-0.5">
+                {partialClose.recon.map(r => (
+                  <li key={r.materialItemId}>
+                    {r.itemNameAr}: إرجاع {r.remainderQuantity} من وحدة الأساس
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-slate-500">مفيش خامات متبقية محتاجة إرجاع.</p>
+            )}
+          </>
+        }
+        label="سبب الإغلاق الجزئي (إلزامي ويُحفظ بسجل الأمر)"
+        required
+        multiline
+        confirmLabel="تأكيد الإغلاق الجزئي"
+        error={partialError}
+        onSubmit={submitPartialClose}
+        onCancel={() => { setPartialClose(null); setPartialError(null); }}
+      />
     </div>
   );
 };
