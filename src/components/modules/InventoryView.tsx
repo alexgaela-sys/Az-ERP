@@ -12,6 +12,7 @@ import ItemCardReport from './ItemCardReport';
 import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 type InventoryTab = 'balances' | 'ledger' | 'item_card' | 'transfers' | 'physical_count' | 'scrap_sales';
 
@@ -20,6 +21,9 @@ export const InventoryView: React.FC<{
   initialWarehouseId?: string;
 }> = ({ initialTab, initialWarehouseId }) => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
 
   // A storekeeper restricted to specific warehouses (Settings → أمناء
   // المخازن, User.warehouseIds) only sees and selects those warehouses here —
@@ -120,7 +124,7 @@ export const InventoryView: React.FC<{
       });
     });
     return result;
-  }, [db.batches, items, allowedWarehouses, selectedWarehouseId]);
+  }, [db.batches, items, allowedWarehouses, selectedWarehouseId, dbVersion]);
 
   const { pageItems: pagedStockBalances, page: balancesPage, setPage: setBalancesPage, pageCount: balancesPageCount } = usePagination(stockBalances, 50);
 

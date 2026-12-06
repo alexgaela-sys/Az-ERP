@@ -12,9 +12,13 @@ import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory, Account
 import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 export const AccountingView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
   const [activeTab, setActiveTab] = useState<'journals' | 'ledger' | 'chart' | 'periods'>('journals');
   const [showAddJvModal, setShowAddJvModal] = useState(false);
   const [selectedJvDetails, setSelectedJvDetails] = useState<JournalEntry | null>(null);
@@ -329,7 +333,7 @@ export const AccountingView: React.FC = () => {
       closingBalance,
       isDebitNormal,
     };
-  }, [selectedLedgerAccount, ledgerFromDate, ledgerToDate, db.journalEntries]);
+  }, [selectedLedgerAccount, ledgerFromDate, ledgerToDate, db.journalEntries, dbVersion]);
 
   // Export General Ledger to CSV
   const handleExportLedgerCSV = () => {

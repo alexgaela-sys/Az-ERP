@@ -16,9 +16,13 @@ import { SalesInvoiceDetails } from '../salesInvoiceDetails';
 import { WithholdingSummary } from '../withholdingSummary';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 export const SalesView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
   // F15: UI gating — the service (AuthorizationService) remains the real boundary.
   const sessionRole = AuthService.getCurrentSession()?.user.role || 'Viewer';
   const canCreateSales = PermissionService.canCreate(sessionRole, 'sales');
@@ -418,7 +422,7 @@ export const SalesView: React.FC = () => {
       localFiltered: filtered.filter(i => i.channel !== 'export'),
       exportFiltered: filtered.filter(i => i.channel === 'export'),
     };
-  }, [db.salesInvoices, db.customers, searchQuery, filterChannel, filterCurrency]);
+  }, [db.salesInvoices, db.customers, searchQuery, filterChannel, filterCurrency, dbVersion]);
 
   // Totals above (invoiceTotalsByCurrency, localFiltered, exportFiltered) are
   // computed from the FULL filtered set — only the table below is paged.

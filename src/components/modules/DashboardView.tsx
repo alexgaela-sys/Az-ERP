@@ -12,6 +12,7 @@ import { MonthlyRevenueChart } from '../charts/MonthlyRevenueChart';
 import { runAnalystChecks, AnalystCheckResult, AnalystLink } from '../../services/analystChecks';
 import { computeMonthlySales, monthAdd, monthLabelAr } from '../../services/salesAnalysis';
 import { explainAnalystNotes, canAutoRunAiExplain } from '../../services/analystExplain';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 /** Maps a note's document link to the existing (module-level, not
  *  per-document) navigation already used throughout this screen — there is
@@ -48,6 +49,9 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
 
   // "المحلل الذكي" — read-only indicators (speed-rules.md: build once in
   // useMemo per snapshot, never per-render). The AI polish/overview layer is
@@ -246,7 +250,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigateTab }) =
       .filter(x => x.value > 0)
       .sort((a, b) => b.value - a.value)
       .slice(0, 5);
-  }, [db.batches, db.warehouses]);
+  }, [db.batches, db.warehouses, dbVersion]);
 
   const whMax = Math.max(1, ...warehouseSeries.map(w => w.value));
 

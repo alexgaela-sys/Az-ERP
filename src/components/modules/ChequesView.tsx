@@ -8,9 +8,13 @@ import { erpDb } from '../../services/db';
 import { Cheque, ChequeType, ChequeStatus } from '../../types/erp';
 import { WorkflowService } from '../../services/workflows';
 import { printDocument } from '../printUtils';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 export const ChequesView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
   const [activeTab, setActiveTab] = useState<'incoming' | 'outgoing'>('incoming');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -30,8 +34,8 @@ export const ChequesView: React.FC = () => {
   });
   const [notes, setNotes] = useState('');
 
-  const incomingCheques = useMemo(() => db.cheques.filter(c => c.type === 'incoming'), [db.cheques]);
-  const outgoingCheques = useMemo(() => db.cheques.filter(c => c.type === 'outgoing'), [db.cheques]);
+  const incomingCheques = useMemo(() => db.cheques.filter(c => c.type === 'incoming'), [db.cheques, dbVersion]);
+  const outgoingCheques = useMemo(() => db.cheques.filter(c => c.type === 'outgoing'), [db.cheques, dbVersion]);
 
   const activeCheques = activeTab === 'incoming' ? incomingCheques : outgoingCheques;
 

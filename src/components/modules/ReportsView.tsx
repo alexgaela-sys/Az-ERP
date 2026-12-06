@@ -17,6 +17,7 @@ import { buildIncomeStatement, incomeStatementTitle } from '../../services/incom
 import { IncomeStatementSheet, exportIncomeStatementExcel } from './IncomeStatementSheet';
 import { SalesAnalysisReport } from './SalesAnalysisReport';
 import { PermissionService } from '../../services/permissions';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 export type ReportType = 
   | 'trial_balance'
@@ -39,6 +40,9 @@ export const ReportsView: React.FC<{
   onNavigateTab?: (tab: string) => void;
 }> = ({ initialReport, onNavigateTab }) => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
   // People without the "prices" permission only get the reports that carry no money.
   const MONEY_REPORTS: ReportType[] = [
     'trial_balance', 'income_statement', 'balance_sheet', 'receivables_aging',
@@ -201,7 +205,7 @@ export const ReportsView: React.FC<{
       });
     });
     return map;
-  }, [db.journalEntries]);
+  }, [db.journalEntries, dbVersion]);
 
   /** Signed balance (nature-aware) of an account over the selected period. Never clamped. */
   const signedBalance = (acc: { id: string; category: string }, periodOnly: boolean) => {

@@ -11,9 +11,13 @@ import { WorkflowService } from '../../services/workflows';
 import { MasterDataService } from '../../services/masterData';
 import { AuthService } from '../../services/auth';
 import { printDocument } from '../printUtils';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 export const BanksView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // erpDb mutates this same object in place, so memo dependencies on db arrays
+  // never change on their own — the version is what makes them recompute.
+  const dbVersion = useDbVersion();
   const [selectedBankId, setSelectedBankId] = useState<string>(db.bankAccounts[0]?.id || '');
   const [showAddTxModal, setShowAddTxModal] = useState(false);
 
@@ -35,7 +39,14 @@ export const BanksView: React.FC = () => {
   const [targetAccountId, setTargetAccountId] = useState('acc-1101'); // cash or expense
   const [txDate, setTxDate] = useState(new Date().toISOString().split('T')[0]);
 
-  const currentBank = db.bankAccounts.find(b => b.id === selectedBankId);
+  // A bank account created after this screen mounted (or a selection that no
+  // longer exists) left selectedBankId pointing at nothing, so the statement
+  // showed zeros while the ledger already held the money, and the
+  // reconciliation banner then reported a difference that did not exist.
+  const effectiveBankId = db.bankAccounts.some(b => b.id === selectedBankId)
+    ? selectedBankId
+    : (db.bankAccounts[0]?.id || '');
+  const currentBank = db.bankAccounts.find(b => b.id === effectiveBankId);
   const glAccount = db.accounts.find(a => a.id === currentBank?.glAccountId);
   const glBalance = glAccount?.currentBalance || 0;
 
@@ -199,7 +210,7 @@ export const BanksView: React.FC = () => {
       totalCredit,
       closingBalance,
     };
-  }, [currentBank, fromDate, toDate, typeFilter, db.journalEntries]);
+  }, [currentBank, fromDate, toDate, typeFilter, db.journalEntries, dbVersion]);
 
   // Requirement 13: Reconciliation Check with GL
   const reconciliation = useMemo(() => {
@@ -350,7 +361,7 @@ export const BanksView: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {db.bankAccounts.map(b => {
           const acc = db.accounts.find(a => a.id === b.glAccountId);
-          const isSelected = b.id === selectedBankId;
+          const isSelected = b.id === effectiveBankId;
           return (
             <div
               key={b.id}
@@ -667,7 +678,7 @@ export const BanksView: React.FC = () => {
                     className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold"
                   >
                     <option value="">-- اختر البنك المستلم --</option>
-                    {db.bankAccounts.filter(b => b.id !== selectedBankId).map(b => (
+                    {db.bankAccounts.filter(b => b.id !== effectiveBankId).map(b => (
                       <option key={b.id} value={b.id}>{b.bankName} ({b.currency})</option>
                     ))}
                   </select>
