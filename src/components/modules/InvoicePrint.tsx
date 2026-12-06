@@ -259,8 +259,10 @@ const InvoicePrint: React.FC<{
         <tbody>
           {sLines.map((l) => {
             const item = db.items.find(i => i.id === l.itemId);
+            const unitAr = db.units.find(u => u.id === item?.baseUnitId)?.nameAr || '';
             return (
-              <tr key={l.id} className="border-b border-slate-300 align-top">
+              <React.Fragment key={l.id}>
+              <tr className="border-b border-slate-300 align-top">
                 <td className="py-1.5">{item?.nameAr || l.itemId}</td>
                 <td className="py-1.5 text-center font-mono">{l.quantity}</td>
                 <td className="py-1.5 text-center font-mono">
@@ -277,6 +279,20 @@ const InvoicePrint: React.FC<{
                 <td className="py-1.5 text-right font-mono">{Math.round((l.vatRate || 0) * 100)}%</td>
                 <td className="py-1.5 text-right font-mono font-bold">{fmt(l.totalBeforeVat)}</td>
               </tr>
+              {/* YZ-51: البونص يظهر كسطر مستقل واضح بقيمة صفر — مش مخفي في حقل. */}
+              {l.freeQuantity ? (
+                <tr className="border-b border-slate-200 bg-emerald-50/40">
+                  <td className="py-1.5 pr-4">↳ {item?.nameAr || l.itemId} — بونص مجاني (عرض)</td>
+                  <td className="py-1.5 text-center font-mono">{l.freeQuantity}</td>
+                  <td className="py-1.5 text-center font-mono">{l.freeQuantity}</td>
+                  <td className="py-1.5 text-center">{unitAr}</td>
+                  <td className="py-1.5 text-right font-mono">0.00</td>
+                  <td className="py-1.5 text-right font-mono">0</td>
+                  <td className="py-1.5 text-right font-mono">0%</td>
+                  <td className="py-1.5 text-right font-mono font-bold">0.00</td>
+                </tr>
+              ) : null}
+              </React.Fragment>
             );
           })}
           {/* F17: the bonus is shown explicitly with a zero price and zero value. */}

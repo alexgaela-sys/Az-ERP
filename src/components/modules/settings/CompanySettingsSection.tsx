@@ -59,6 +59,7 @@ export const CompanySettingsSection: React.FC = () => {
     contactName: company.contactName || '',
     contactPhone: company.contactPhone || '',
     currentUsdExchangeRate: String(company.currentUsdExchangeRate ?? ''),
+    maxFreeQtyPercent: String(company.maxFreeQtyPercent ?? 10),
     logoDataUrl: company.logoDataUrl || '',
     businessType: company.businessType || 'manufacturing',
   });
@@ -104,6 +105,7 @@ export const CompanySettingsSection: React.FC = () => {
       contactPhone: form.contactPhone,
       logoDataUrl: form.logoDataUrl,
       currentUsdExchangeRate: form.currentUsdExchangeRate === '' ? undefined : Number(form.currentUsdExchangeRate),
+      maxFreeQtyPercent: form.maxFreeQtyPercent === '' ? undefined : Number(form.maxFreeQtyPercent),
       businessType: form.businessType,
     });
     setMessage(res.success
@@ -198,6 +200,9 @@ export const CompanySettingsSection: React.FC = () => {
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">سعر صرف الدولار المعتمد</label>
               <input className={input} type="number" step="0.01" value={form.currentUsdExchangeRate} onChange={e => set('currentUsdExchangeRate', e.target.value)} />
+              <label className="block text-xs font-bold text-slate-700 mt-3 mb-1">أقصى نسبة بونص مجاني (% من الكمية المبيعة)</label>
+              <input className={input} type="number" min="0" max="100" step="1" value={form.maxFreeQtyPercent} onChange={e => set('maxFreeQtyPercent', e.target.value)} />
+              <p className="text-[10px] text-slate-500 mt-1">افتراضي 10% (عرض 10+1). أي بونص أكبر من النسبة دي يتم رفض الفاتورة.</p>
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">مسؤول التواصل</label>

@@ -69,6 +69,12 @@ export interface Company {
   baseCurrency: 'EGP';
   exportCurrency: 'USD';
   currentUsdExchangeRate: number; // e.g. 48.50
+  /**
+   * YZ-51 (تقرير الاختبار 2026-12-06): أقصى كمية بونص مجاني كنسبة من الكمية
+   * المبيعة في نفس السطر (٪). غيابها = 10٪، وهي نفس نسبة عرض «10+1» المعتمد.
+   * الغرض: منع صرف بونص بلا حد يخلّي تكلفة المخزون أضعاف الإيراد.
+   */
+  maxFreeQtyPercent?: number;
   /** Optional company identity/contact fields added for the settings screen. */
   logoDataUrl?: string;   // data:image/...;base64 — stored in the database
   email?: string;

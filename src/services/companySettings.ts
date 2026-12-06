@@ -77,6 +77,7 @@ const COMPANY_FIELD_LABELS_AR: Record<string, string> = {
   contactPhone: 'هاتف التواصل',
   logoDataUrl: 'الشعار',
   currentUsdExchangeRate: 'سعر صرف الدولار',
+  maxFreeQtyPercent: 'نسبة البونص المجاني القصوى',
   businessType: 'نوع النشاط',
 };
 
@@ -207,6 +208,8 @@ export class CompanySettingsService {
     address?: string; phone?: string; email?: string; website?: string;
     contactName?: string; contactPhone?: string; logoDataUrl?: string;
     currentUsdExchangeRate?: number; businessType?: Company['businessType'];
+    /** YZ-51: أقصى بونص مجاني كنسبة من الكمية المبيعة (0-100). */
+    maxFreeQtyPercent?: number;
     userId?: string; userName?: string; isTest?: boolean;
   }): SettingsResult {
     const guard = AuthorizationService.enforce('settings', 'edit', params);
@@ -262,6 +265,13 @@ export class CompanySettingsService {
     }
     if (params.businessType !== undefined) {
       patch.businessType = params.businessType;
+    }
+    if (params.maxFreeQtyPercent !== undefined) {
+      const pct = Number(params.maxFreeQtyPercent);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return { success: false, error: 'نسبة البونص المجاني القصوى يجب أن تكون بين 0 و 100' };
+      }
+      patch.maxFreeQtyPercent = pct;
     }
 
     const changed = (Object.keys(patch) as Array<keyof Company>).filter(k => company[k] !== patch[k]);

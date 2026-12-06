@@ -315,6 +315,23 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
       return;
     }
 
+    // YZ-51: نفس حد الخدمة — نرفض قبل الإرسال برسالة جوه الشاشة، ونقول الحد
+    // المسموح لكل سطر.
+    const freePct = Number(db.company.maxFreeQtyPercent ?? 10);
+    for (const l of lines) {
+      const free = Number(l.freeQuantity) || 0;
+      if (free <= 0) continue;
+      const soldQty = Number(l.quantity) || 0;
+      const maxFree = Math.floor((soldQty * freePct) / 100 + 1e-9);
+      if (free > maxFree) {
+        const itm = db.items.find(i => i.id === l.itemId);
+        setFormError(
+          `الكمية المجانية (البونص) في سطر (${itm?.nameAr || l.itemId}) أكبر من الحد المسموح: ${free} مقابل ${soldQty} مبيعة، والحد ${freePct}% من الكمية المبيعة = ${maxFree} فقط. قلّل البونص أو زوّد الكمية المبيعة.`,
+        );
+        return;
+      }
+    }
+
     const payload = {
       customerId,
       channel,
@@ -875,16 +892,20 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                                 value={line.freeQuantity}
                                 onChange={(e) => updateLine(idx, 'freeQuantity', Number(e.target.value))}
                                 className="w-16 p-1.5 rounded-lg border border-emerald-300 bg-emerald-50/50 text-xs text-center font-bold"
+                                title={`الحد الأقصى ${Math.floor(((Number(line.quantity) || 0) * Number(db.company.maxFreeQtyPercent ?? 10)) / 100 + 1e-9)} (${Number(db.company.maxFreeQtyPercent ?? 10)}% من الكمية المبيعة)`}
                               />
                               <button
                                 type="button"
                                 onClick={() => updateLine(idx, 'applyPromo', true)}
-                                title="تطبيق بونص 1 مجاني لكل 10 كراتين"
+                                title={`تطبيق بونص 1 مجاني لكل 10 كراتين (النسبة القصوى ${Number(db.company.maxFreeQtyPercent ?? 10)}%)`}
                                 className="p-1 rounded bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px]"
                               >
                                 عرض 10+1
                               </button>
                             </div>
+                            <span className="block text-[9px] text-slate-500 mt-0.5">
+                              الحد: {Math.floor(((Number(line.quantity) || 0) * Number(db.company.maxFreeQtyPercent ?? 10)) / 100 + 1e-9)}
+                            </span>
                           </td>
                           <td className="p-2">
                             <input

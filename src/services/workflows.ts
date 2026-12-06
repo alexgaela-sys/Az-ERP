@@ -498,6 +498,26 @@ export class WorkflowService {
       };
     }
 
+    // YZ-51 (تقرير الاختبار 2026-12-06): الكمية المجانية كانت مفتوحة بلا حد —
+    // سطر 2 كرتونة + 20 بونص يمرّ عادي، فيخرج من المخزون 22 وتتحمّل تكلفة 22
+    // مقابل إيراد 2. الحد نسبة من الكمية المبيعة في نفس السطر (إعداد الشركة،
+    // افتراضي 10٪ — نفس نسبة عرض 10+1).
+    const freePctRaw = Number(db.company?.maxFreeQtyPercent);
+    const freePct = Number.isFinite(freePctRaw) && freePctRaw >= 0 ? freePctRaw : 10;
+    for (const line of params.lines) {
+      const freeQty = Number(line.freeQuantity) || 0;
+      if (freeQty <= 0) continue;
+      const soldQty = Number(line.quantity) || 0;
+      const maxFree = Math.floor((soldQty * freePct) / 100 + 1e-9);
+      if (freeQty > maxFree) {
+        const item = db.items.find(i => i.id === line.itemId);
+        return {
+          success: false,
+          error: `الكمية المجانية (البونص) في سطر الصنف (${item?.nameAr || line.itemId}) أكبر من الحد المسموح: ${freeQty} مقابل ${soldQty} مبيعة، والحد ${freePct}% من الكمية المبيعة = ${maxFree} فقط. قلّل البونص أو زوّد الكمية المبيعة، أو عدّل نسبة البونص القصوى من إعدادات الشركة.`,
+        };
+      }
+    }
+
     // YZ-14 fix: nothing stopped the exact same order being submitted twice
     // (two separate auto-numbered invoices, same customer/date/items/prices —
     // the reported symptom was literally two such invoices back to back).
