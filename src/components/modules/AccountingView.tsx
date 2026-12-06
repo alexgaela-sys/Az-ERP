@@ -109,16 +109,38 @@ export const AccountingView: React.FC = () => {
   };
 
   // Reversal state
-  const handleReverseJv = (jvId: string) => {
-    const reason = prompt('يرجى كتابة سبب إلغاء وعكس القيد المحاسبي:');
-    if (!reason) return;
+  // BUG-5 fix (bug 7 of the 2026-12-06 report): the reversal reason was asked
+  // through a native window.prompt, which closed itself before the reason could
+  // be typed, so a journal could not be reversed from the UI at all. It is an
+  // in-app dialog now, and the reversal is recorded against the signed-in user
+  // instead of a hard-coded 'usr-admin' / 'رئيس الحسابات'.
+  const [reverseTargetId, setReverseTargetId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseError, setReverseError] = useState<string | null>(null);
+  const [reverseNotice, setReverseNotice] = useState<string | null>(null);
 
-    const res = AccountingEngine.reverseJournal(jvId, reason, 'usr-admin', 'رئيس الحسابات');
-    if (!res.success) {
-      alert(res.error || 'فشل إجراء القيد العكسي');
+  const openReverseJv = (jvId: string) => {
+    setReverseTargetId(jvId);
+    setReverseReason('');
+    setReverseError(null);
+  };
+
+  const confirmReverseJv = () => {
+    const jvId = reverseTargetId;
+    if (!jvId) return;
+    const reason = reverseReason.trim();
+    if (!reason) {
+      setReverseError('سبب الإلغاء إلزامي — يُحفظ في سجل التدقيق مع القيد العكسي.');
       return;
     }
-    alert('تم إنشاء القيد العكسي وإلغاء القيد الأصلي وتعديل الأرصدة بنجاح.');
+    const session = AuthService.getCurrentSession();
+    const res = AccountingEngine.reverseJournal(jvId, reason, session?.user.id, session?.user.name);
+    if (!res.success) {
+      setReverseError(res.error || 'فشل إجراء القيد العكسي');
+      return;
+    }
+    setReverseTargetId(null);
+    setReverseNotice('تم إنشاء القيد العكسي وإلغاء القيد الأصلي وتعديل الأرصدة بنجاح.');
   };
 
   const addLine = () => {
@@ -520,7 +542,7 @@ export const AccountingView: React.FC = () => {
                         </button>
                         {!jv.isReversed && jv.sourceDocumentType !== 'journal_reversal' && (
                           <button
-                            onClick={() => handleReverseJv(jv.id)}
+                            onClick={() => openReverseJv(jv.id)}
                             title="إلغاء عبر قيد عكسي Reversal"
                             className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-200 cursor-pointer"
                           >
@@ -1098,6 +1120,73 @@ export const AccountingView: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* BUG-5 fix: reversal reason in an in-app dialog instead of window.prompt */}
+      {reverseTargetId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-6 text-right space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">عكس وإلغاء القيد المحاسبي</h3>
+              <button onClick={() => setReverseTargetId(null)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              القيد المطلوب عكسه:{' '}
+              <span className="font-mono font-bold text-slate-900">
+                {db.journalEntries.find(j => j.id === reverseTargetId)?.entryNumber || reverseTargetId}
+              </span>
+              {(() => {
+                const jv = db.journalEntries.find(j => j.id === reverseTargetId);
+                return jv ? <span className="text-slate-500"> — {jv.date} — {jv.description || jv.sourceDocumentType || ''}</span> : null;
+              })()}
+            </p>
+
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+              سيتم إنشاء قيد عكسي بنفس الأطراف وبقيم معكوسة، وإلغاء القيد الأصلي، وتعديل الأرصدة. لا يمكن التراجع عن هذا الإجراء.
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">سبب العكس والإلغاء *</label>
+              <textarea
+                value={reverseReason}
+                onChange={e => setReverseReason(e.target.value)}
+                rows={3}
+                placeholder="مثال: قيد مُرحَّل بالخطأ — تصحيح تاريخ/مبلغ/حساب"
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">يُحفظ السبب في سجل التدقيق مع القيد العكسي ومن أنشأه.</p>
+            </div>
+
+            {reverseError && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] text-rose-800 font-bold">
+                {reverseError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                onClick={() => setReverseTargetId(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+              >
+                إلغاء
+              </button>
+              <button
+                onClick={confirmReverseJv}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md"
+              >
+                تأكيد العكس والإلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reverseNotice && (
+        <div className="fixed bottom-6 left-6 z-50 max-w-md rounded-xl bg-emerald-600 text-white px-4 py-3 text-xs font-bold shadow-xl flex items-start gap-3">
+          <span>{reverseNotice}</span>
+          <button onClick={() => setReverseNotice(null)} className="text-white/80 hover:text-white">✕</button>
         </div>
       )}
 
