@@ -8,6 +8,7 @@ import {
 } from '../../../services/companySettings';
 import { Warehouse, WarehouseType } from '../../../types/erp';
 import { SectionCard } from '../../ui';
+import { PromptDialog, ConfirmDialog } from '../../PromptDialog';
 
 const EMPTY_FORM = {
   code: '', nameAr: '', type: 'raw_materials' as WarehouseType, location: '', managerUserId: '', managerName: '',
@@ -60,15 +61,20 @@ export const WarehousesSection: React.FC = () => {
     setMessage({ tone: 'ok', text: 'تم حفظ المستودع. الحركات والأرصدة التاريخية لم تتغير.' });
   };
 
-  const handleToggle = (wh: Warehouse) => {
-    const reason = wh.active
-      ? window.prompt('سبب تعطيل المستودع (اختياري) — لن تُحذف أي حركة تاريخية:', 'تعطيل مؤقت')
-      : '';
-    if (wh.active && reason === null) return;
-    const res = CompanySettingsService.setWarehouseActive(wh.id, !wh.active, { reason: reason || undefined });
+  // In-app dialogs instead of window.prompt/confirm (report bug 7).
+  const [disableTarget, setDisableTarget] = useState<Warehouse | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Warehouse | null>(null);
+
+  const applyToggle = (wh: Warehouse, reason?: string) => {
+    const res = CompanySettingsService.setWarehouseActive(wh.id, !wh.active, { reason });
     setMessage(res.success
       ? { tone: 'ok', text: wh.active ? 'تم تعطيل المستودع — السجلات التاريخية محفوظة كما هي.' : 'تم تنشيط المستودع.' }
       : { tone: 'error', text: res.error || 'تعذر تغيير حالة المستودع' });
+  };
+
+  const handleToggle = (wh: Warehouse) => {
+    if (!wh.active) { applyToggle(wh); return; }
+    setDisableTarget(wh);
   };
 
   const handleDelete = (wh: Warehouse) => {
@@ -80,8 +86,13 @@ export const WarehousesSection: React.FC = () => {
       });
       return;
     }
-    if (!window.confirm(`حذف المستودع (${wh.code}) نهائيًا؟ لا توجد أي حركات مرتبطة به.`)) return;
-    const res = CompanySettingsService.deleteWarehouse(wh.id);
+    setDeleteTarget(wh);
+  };
+
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    const res = CompanySettingsService.deleteWarehouse(deleteTarget.id);
+    setDeleteTarget(null);
     setMessage(res.success
       ? { tone: 'ok', text: 'تم حذف المستودع غير المستخدم.' }
       : { tone: 'error', text: res.error || 'تعذر حذف المستودع' });
@@ -202,6 +213,28 @@ export const WarehousesSection: React.FC = () => {
           </div>
         </div>
       )}
+
+      <PromptDialog
+        open={!!disableTarget}
+        title={`تعطيل المستودع ${disableTarget?.code || ''}`}
+        description="لن تُحذف أي حركة تاريخية — المستودع يتوقف عن استقبال حركات جديدة فقط."
+        label="سبب التعطيل (اختياري)"
+        multiline
+        placeholder="مثال: تعطيل مؤقت"
+        confirmLabel="تعطيل المستودع"
+        onSubmit={value => { const wh = disableTarget; setDisableTarget(null); if (wh) applyToggle(wh, value || undefined); }}
+        onCancel={() => setDisableTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title={`حذف المستودع ${deleteTarget?.code || ''}`}
+        message="حذف المستودع نهائيًا؟ لا توجد أي حركات مرتبطة به."
+        confirmLabel="حذف نهائي"
+        danger
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </SectionCard>
   );
 };

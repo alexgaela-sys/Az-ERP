@@ -8,6 +8,7 @@ import { erpDb } from '../../services/db';
 import { InventoryEngine } from '../../services/inventory';
 import { WorkflowService } from '../../services/workflows';
 import { AuthService } from '../../services/auth';
+import { PromptDialog } from '../PromptDialog';
 import ItemCardReport from './ItemCardReport';
 import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
@@ -266,16 +267,27 @@ export const InventoryView: React.FC<{
     setScrapNotes('');
   };
 
+  // In-app dialog instead of window.prompt (report bug 7 / recommendation 6).
+  const [cancelScrapId, setCancelScrapId] = useState<string | null>(null);
+  const [cancelScrapError, setCancelScrapError] = useState<string | null>(null);
   const handleCancelScrapSale = (scrapSaleId: string) => {
-    const reason = prompt('سبب إلغاء مستند بيع السكراب (يُسجَّل في سجل التدقيق):');
-    if (reason === null) return;
+    setCancelScrapId(scrapSaleId);
+    setCancelScrapError(null);
+  };
+  const confirmCancelScrapSale = (reason: string) => {
+    if (!cancelScrapId) return;
+    const session = AuthService.getCurrentSession();
     const res = WorkflowService.cancelScrapSale({
-      scrapSaleId,
-      reason: reason.trim() || 'إلغاء من شاشة المخزون',
-      userId: 'usr-admin',
-      userName: 'المشرف العام (Admin)',
+      scrapSaleId: cancelScrapId,
+      reason,
+      userId: session?.user.id,
+      userName: session?.user.name,
     });
-    if (!res.success) alert(res.error || 'تعذر إلغاء مستند بيع السكراب');
+    if (!res.success) {
+      setCancelScrapError(res.error || 'تعذر إلغاء مستند بيع السكراب');
+      return;
+    }
+    setCancelScrapId(null);
   };
 
   return (
@@ -886,6 +898,20 @@ export const InventoryView: React.FC<{
           </div>
         </div>
       )}
+
+      <PromptDialog
+        open={!!cancelScrapId}
+        title="إلغاء مستند بيع السكراب"
+        description="سيُعكس القيد المحاسبي وتُعاد الكمية إلى المخزون، ويُحفظ السبب في سجل التدقيق."
+        label="سبب الإلغاء"
+        required
+        multiline
+        placeholder="مثال: مستند مُرحَّل بالخطأ"
+        confirmLabel="تأكيد الإلغاء"
+        error={cancelScrapError}
+        onSubmit={confirmCancelScrapSale}
+        onCancel={() => { setCancelScrapId(null); setCancelScrapError(null); }}
+      />
     </div>
   );
 };

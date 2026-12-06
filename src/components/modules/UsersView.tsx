@@ -7,6 +7,8 @@ import {
 import { erpDb, CLOUD_STORAGE_MODE } from '../../services/db';
 import { callAdminUsers } from '../cloud/adminUsers';
 import { MasterDataService } from '../../services/masterData';
+import { AuthService } from '../../services/auth';
+import { PromptDialog } from '../PromptDialog';
 import { RoleName, User, PermissionAction } from '../../types/erp';
 import {
   ALL_MODULES, ASSIGNABLE_ACTIONS, MODULE_LABELS_AR, ACTION_LABELS_AR,
@@ -119,22 +121,41 @@ export const UsersView: React.FC = () => {
   };
 
   // ---- cloud-only account actions ----
-  const handleCreateLogin = async (u: User) => {
-    if (busy) return;
-    if (!u.email) { alert('هذا المستخدم ليس له بريد إلكتروني. احذفه وأنشئه من جديد ببريد.'); return; }
-    const pw = window.prompt(`كلمة مرور جديدة لحساب دخول ${u.email} (6 أحرف فأكثر):`);
-    if (!pw) return;
-    setBusy(true);
+  // In-app password dialog instead of window.prompt (report bug 7 / rec. 6):
+  // the browser prompt closed itself before anything could be typed, and a
+  // password typed into a native prompt can end up in the browser's history.
+  const [pwDialog, setPwDialog] = useState<{ mode: 'create' | 'reset'; user: User } | null>(null);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+
+  const runCreateLogin = async (u: User, pw: string) => {
+    if (!u.email) { setPwError('هذا المستخدم ليس له بريد إلكتروني. احذفه وأنشئه من جديد ببريد.'); return; }
+    setPwBusy(true);
+    const session = AuthService.getCurrentSession();
     const acc = await callAdminUsers({
       action: 'create', email: u.email, password: pw,
       role: u.role === 'Super Admin' ? 'admin' : u.role,
     });
-    if (!acc.ok || !acc.user_id) { setBusy(false); alert(acc.ok ? 'تعذر الإنشاء' : acc.messageAr); return; }
-    const res = MasterDataService.linkAuthUser(u.id, acc.user_id, { userId: 'usr-admin', userName: 'المشرف العام (Admin)' });
-    setBusy(false);
-    if (!res.success) { alert(res.error || 'تعذر ربط الحساب'); return; }
-    alert('تم إنشاء حساب الدخول. يدخل الموظف ببريده وكلمة المرور التي كتبتها.');
+    if (!acc.ok || !acc.user_id) { setPwBusy(false); setPwError(acc.ok ? 'تعذر الإنشاء' : acc.messageAr); return; }
+    const res = MasterDataService.linkAuthUser(u.id, acc.user_id, {
+      userId: session?.user.id, userName: session?.user.name,
+    });
+    setPwBusy(false);
+    if (!res.success) { setPwError(res.error || 'تعذر ربط الحساب'); return; }
+    setPwDialog(null);
   };
+
+  const runResetPassword = async (u: User, pw: string) => {
+    if (!u.authUserId) { setPwError('هذا المستخدم ليس له حساب دخول على السيرفر بعد.'); return; }
+    setPwBusy(true);
+    const r = await callAdminUsers({ action: 'set_password', user_id: u.authUserId, password: pw });
+    setPwBusy(false);
+    if (!r.ok) { setPwError(r.messageAr); return; }
+    setPwDialog(null);
+  };
+
+  const handleCreateLogin = (u: User) => { setPwError(null); setPwDialog({ mode: 'create', user: u }); };
+  const handleResetPassword = (u: User) => { setPwError(null); setPwDialog({ mode: 'reset', user: u }); };
 
   /**
    * YZ-SEC (006): push this user's ERP role to the server as the member's role.
@@ -154,14 +175,12 @@ export const UsersView: React.FC = () => {
       : r.messageAr);
   };
 
-  const handleResetPassword = async (u: User) => {
-    if (busy || !u.authUserId) return;
-    const pw = window.prompt(`كلمة مرور جديدة للمستخدم ${u.name} (6 أحرف فأكثر):`);
-    if (!pw) return;
-    setBusy(true);
-    const r = await callAdminUsers({ action: 'set_password', user_id: u.authUserId, password: pw });
-    setBusy(false);
-    alert(r.ok ? 'تم تغيير كلمة المرور' : r.messageAr);
+  const submitPassword = (value: string) => {
+    if (!pwDialog) return;
+    if (value.length < 6) { setPwError('كلمة المرور يجب أن تكون 6 أحرف فأكثر.'); return; }
+    setPwError(null);
+    if (pwDialog.mode === 'create') void runCreateLogin(pwDialog.user, value);
+    else void runResetPassword(pwDialog.user, value);
   };
 
   // Opt-in multi-branch: only meaningful (and only shown) once a second
@@ -587,6 +606,25 @@ export const UsersView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <PromptDialog
+        open={!!pwDialog}
+        title={pwDialog?.mode === 'create' ? 'إنشاء حساب دخول' : 'تعيين كلمة مرور جديدة'}
+        description={
+          pwDialog?.mode === 'create'
+            ? `سيُنشأ حساب دخول على السيرفر للبريد ${pwDialog?.user.email || ''} ويُربط بهذا المستخدم.`
+            : `سيتم تغيير كلمة مرور الدخول للمستخدم ${pwDialog?.user.name || ''} (${pwDialog?.user.email || ''}).`
+        }
+        label="كلمة المرور الجديدة"
+        inputType="password"
+        required
+        placeholder="6 أحرف فأكثر"
+        confirmLabel={pwDialog?.mode === 'create' ? 'إنشاء الحساب' : 'تعيين كلمة المرور'}
+        error={pwError}
+        busy={pwBusy}
+        onSubmit={submitPassword}
+        onCancel={() => { setPwDialog(null); setPwError(null); }}
+      />
     </div>
   );
 };
