@@ -7,6 +7,7 @@ import { erpDb } from '../../services/db';
 import { InventoryEngine } from '../../services/inventory';
 import { RoleName, User } from '../../types/erp';
 import { UserProfileModal } from '../auth/UserProfileModal';
+import { useDbVersion } from '../../hooks/useDbVersion';
 
 interface HeaderProps {
   onToggleSidebar: () => void;
@@ -30,6 +31,16 @@ export const Header: React.FC<HeaderProps> = ({
   const [showProfileModal, setShowProfileModal] = useState(false);
 
   const db = erpDb.getSnapshot();
+  // Re-render when fxRates arrive from the server (the mirror is refreshed by
+  // fxRateSync on launch and periodically) without a page reload.
+  useDbVersion();
+  // The official rate for today, or the latest one before today; null when this
+  // device has no official rate at all — in which case the header must not
+  // present the company's own number as a market rate.
+  const todayStr = new Date().toISOString().split('T')[0];
+  const officialFxRate = (db.fxRates || [])
+    .filter(r => r && typeof r.date === 'string' && r.date <= todayStr && Number(r.rate) > 0)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
   const expiringBatches = InventoryEngine.getExpiringBatches(10);
   const currentPeriod = db.accountingPeriods.find(p => !p.isClosed);
 
@@ -65,8 +76,27 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="text-sm font-black text-ink-900 truncate">
             {db.company.nameAr}
           </span>
-          <span className="hidden xl:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-cream-100 text-cream-800 border border-cream-300 font-bold">
-            سعر الصرف: {db.company.currentUsdExchangeRate.toFixed(2)} ج.م / USD
+          {/* Two different numbers used to be shown as one vague "سعر الصرف":
+              the official daily rate (public.fx_rates, mirrored into db.fxRates)
+              and the company's own default rate. They are labelled now, and the
+              official one is only claimed when a rate for today (or the latest
+              earlier date) actually exists. */}
+          {officialFxRate ? (
+            <span
+              title={`سعر الصرف الرسمي${officialFxRate.source === 'manual' ? ' (مُدخل يدويًا)' : ' (البنك المركزي عبر فرانكفورت)'} — تاريخ ${officialFxRate.date}`}
+              className="hidden xl:inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold"
+            >
+              السعر الرسمي: {officialFxRate.rate.toFixed(2)} ج.م / USD
+              {officialFxRate.date !== todayStr && (
+                <span className="font-mono text-[10px] text-emerald-700/80">({officialFxRate.date})</span>
+              )}
+            </span>
+          ) : null}
+          <span
+            title="سعر الصرف المعتمد في بيانات الشركة — يُستخدم كسعر افتراضي في مستندات الدولار"
+            className="hidden xl:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-cream-100 text-cream-800 border border-cream-300 font-bold"
+          >
+            سعر الشركة: {db.company.currentUsdExchangeRate.toFixed(2)} ج.م / USD
           </span>
         </div>
       </div>
