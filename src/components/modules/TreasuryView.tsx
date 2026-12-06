@@ -9,6 +9,8 @@ import { erpDb } from '../../services/db';
 import { WorkflowService } from '../../services/workflows';
 import { TreasuryLedgerService } from '../../services/ledger';
 import { FxRevaluationService } from '../../services/fxRevaluation';
+import { CurrencyTransferService } from '../../services/currencyTransfer';
+import { FxRateCheckService } from '../../services/fxRateCheck';
 import { printDocument } from '../printUtils';
 
 export const TreasuryView: React.FC = () => {
@@ -30,6 +32,16 @@ export const TreasuryView: React.FC = () => {
   const [revalRate, setRevalRate] = useState<string>('');
   const [revalDate, setRevalDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [voucherRate, setVoucherRate] = useState<string>('');
+  // YZ-64 — تحويل عملة بين خزينة/بنك وخزينة/بنك تانية.
+  const [showFxModal, setShowFxModal] = useState(false);
+  const [fxFrom, setFxFrom] = useState('acc-1117');
+  const [fxTo, setFxTo] = useState('acc-1101');
+  const [fxAmount, setFxAmount] = useState('100');
+  const [fxRate, setFxRate] = useState('');
+  const [fxDate, setFxDate] = useState(new Date().toISOString().split('T')[0]);
+  const [fxDescription, setFxDescription] = useState('');
+  const [fxError, setFxError] = useState<string | null>(null);
+  const [fxResult, setFxResult] = useState<string | null>(null);
 
   // Form State
   const [type, setType] = useState<'cash_receipt' | 'cash_payment' | 'advance_custody'>('cash_receipt');
@@ -38,6 +50,37 @@ export const TreasuryView: React.FC = () => {
   const [description, setDescription] = useState('');
   const [targetAccId, setTargetAccId] = useState('acc-6101'); // default expenses or other
   const [txDate, setTxDate] = useState(new Date().toISOString().split('T')[0]);
+
+  const fxAccounts = useMemo(() => CurrencyTransferService.accounts(), [db]);
+  const fxFromAcc = fxAccounts.find(a => a.accountId === fxFrom);
+  const fxToAcc = fxAccounts.find(a => a.accountId === fxTo);
+  const fxSameCurrency = !!fxFromAcc && !!fxToAcc && fxFromAcc.currency === fxToAcc.currency;
+  const fxOfficialRate = useMemo(() => FxRateCheckService.getOfficialRate(fxDate), [fxDate]);
+  const fxEffectiveRate = fxSameCurrency ? 1 : (Number(fxRate) || fxOfficialRate || 0);
+  const fxReceived = fxFromAcc && fxToAcc && Number(fxAmount) > 0 && fxEffectiveRate > 0
+    ? (fxToAcc.currency === 'EGP'
+      ? Math.round(Number(fxAmount) * fxEffectiveRate * 100) / 100
+      : Math.round((Number(fxAmount) / fxEffectiveRate) * 100) / 100)
+    : 0;
+
+  const handleFxTransfer = () => {
+    setFxError(null);
+    setFxResult(null);
+    const res = CurrencyTransferService.transfer({
+      fromAccountId: fxFrom,
+      toAccountId: fxTo,
+      amount: Number(fxAmount),
+      rate: fxEffectiveRate,
+      date: fxDate,
+      description: fxDescription.trim() || undefined,
+    });
+    if (!res.success) {
+      setFxError(res.error || 'تعذر تنفيذ التحويل');
+      return;
+    }
+    setFxResult(res.message || 'تم التحويل');
+    setFxDescription('');
+  };
 
   // GL Treasury account — the cash box of the currency being viewed.
   const treasuryAccId = treasuryCurrency === 'USD' ? 'acc-1117' : 'acc-1101';
@@ -203,6 +246,15 @@ export const TreasuryView: React.FC = () => {
           >
             <Download className="w-4 h-4" />
             <span className="hidden sm:inline">تصدير Excel</span>
+          </button>
+          <button
+            onClick={() => { setShowFxModal(true); setFxError(null); setFxResult(null); }}
+            disabled={!writeAccess.canCreate}
+            title={writeAccess.canCreate ? 'تحويل مبلغ بين خزينة/بنك بعملة وخزينة/بنك بعملة تانية بسعر الصرف' : writeAccess.createDeniedTitle}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold text-xs border border-indigo-300 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <ArrowUpRight className="w-4 h-4" />
+            <span>تحويل عملة</span>
           </button>
           <button
             onClick={() => setShowAddModal(true)}
@@ -467,6 +519,131 @@ export const TreasuryView: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {/* YZ-64 — حوار تحويل العملة */}
+      {showFxModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-6 text-right space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تحويل عملة بين خزينة / بنك</h3>
+              <button onClick={() => setShowFxModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">من حساب</label>
+                  <select
+                    value={fxFrom}
+                    onChange={(e) => setFxFrom(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold"
+                  >
+                    {fxAccounts.map(a => (
+                      <option key={a.accountId} value={a.accountId}>{a.label} — {a.currency}</option>
+                    ))}
+                  </select>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    الرصيد: {fxFromAcc ? fxFromAcc.balanceEGP.toLocaleString('ar-EG', { maximumFractionDigits: 2 }) : 0} ج.م
+                    {fxFromAcc?.currency === 'USD' && fxFromAcc.usdUnits !== undefined
+                      ? ` (${fxFromAcc.usdUnits.toLocaleString('ar-EG')} USD بسعر دفترى ${(fxFromAcc.bookRate || 0).toFixed(2)})`
+                      : ''}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">إلى حساب</label>
+                  <select
+                    value={fxTo}
+                    onChange={(e) => setFxTo(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold"
+                  >
+                    {fxAccounts.map(a => (
+                      <option key={a.accountId} value={a.accountId}>{a.label} — {a.currency}</option>
+                    ))}
+                  </select>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    الرصيد: {fxToAcc ? fxToAcc.balanceEGP.toLocaleString('ar-EG', { maximumFractionDigits: 2 }) : 0} ج.م
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ ({fxFromAcc?.currency || 'EGP'})</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={fxAmount}
+                    onChange={(e) => setFxAmount(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    سعر التحويل (ج.م لكل دولار){fxOfficialRate && !fxSameCurrency ? ` — الرسمي ${fxOfficialRate}` : ''}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={fxRate}
+                    disabled={fxSameCurrency}
+                    placeholder={fxOfficialRate ? String(fxOfficialRate) : ''}
+                    onChange={(e) => setFxRate(e.target.value)}
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ التحويل</label>
+                <input
+                  type="date"
+                  value={fxDate}
+                  onChange={(e) => setFxDate(e.target.value)}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                />
+              </div>
+
+              <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 text-xs font-bold text-indigo-900">
+                المبلغ المستلم: {fxReceived.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} {fxToAcc?.currency || 'EGP'}
+                {fxSameCurrency ? ' (نفس العملة — تحويل عادي بدون فرق)' : fxEffectiveRate > 0 ? ` بسعر ${fxEffectiveRate}` : ''}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">البيان (اختياري)</label>
+                <input
+                  type="text"
+                  value={fxDescription}
+                  onChange={(e) => setFxDescription(e.target.value)}
+                  placeholder="مثال: تحويل أرباح تصدير للخزينة"
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                />
+              </div>
+
+              {fxError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{fxError}</div>
+              )}
+              {fxResult && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-800">{fxResult}</div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                onClick={() => setShowFxModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+              >
+                إغلاق
+              </button>
+              <button
+                onClick={handleFxTransfer}
+                className="px-5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs shadow-md"
+              >
+                تنفيذ التحويل
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Modal */}
       {showAddModal && (

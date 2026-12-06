@@ -924,7 +924,7 @@ export interface BankTransaction {
 export interface TreasuryTransaction {
   id: string;
   receiptNumber: string;
-  type: 'cash_receipt' | 'cash_payment' | 'cash_transfer' | 'advance_custody';
+  type: 'cash_receipt' | 'cash_payment' | 'cash_transfer' | 'advance_custody' | 'currency_transfer';
   amount: number;
   partyName?: string;
   date: string;
@@ -937,6 +937,8 @@ export interface TreasuryTransaction {
   currency?: 'EGP' | 'USD';
   /** YZ-62 — the rate `amount` (EGP book value) was computed at, for USD rows. */
   exchangeRate?: number;
+  /** YZ-64 — for a currency transfer: the account that received the money. */
+  toAccountId?: string;
 }
 
 export interface CostCenter {
