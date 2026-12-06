@@ -12,6 +12,7 @@ import {
 import { InventoryEngine } from './inventory';
 import { AccountingEngine } from './accounting';
 import { AuthorizationService } from './authorization';
+import { AuthService } from './auth';
 import { isChannelCustomerMismatch } from './pricing';
 import { isWithholdingReversalAllowed } from './reversal-withholding';
 import { FxRateCheckService } from './fxRateCheck';
@@ -2041,6 +2042,14 @@ export class WorkflowService {
       return { success: false, error: `كمية الفحص يجب أن تكون أكبر من صفر (المُدخلة: ${params.inspectedQuantity})` };
     }
 
+    // BUG-4 of the 2026-12-06 live test report: the inspector on the report and
+    // in the audit log must be the user who actually issued the inspection, not
+    // whatever name the caller passed in.
+    const actor = AuthService.getCurrentSession()?.user;
+    const actorId = params.userId || actor?.id;
+    const actorName = params.userName || actor?.name || actor?.username || params.inspectorName;
+    const inspectorName = actorName || params.inspectorName || '';
+
     // Determine target warehouse based on destination chosen by quality personnel
     let targetWh = 'wh-local';
     if (params.destination === 'raw_materials' || params.destination === 'recycling') targetWh = 'wh-raw';
@@ -2057,7 +2066,7 @@ export class WorkflowService {
       batchNumber: params.batchNumber,
       inspectedQuantity: params.inspectedQuantity,
       date: params.date,
-      inspectorName: params.inspectorName,
+      inspectorName,
       result: params.result,
       reason: params.reason,
       destination: params.destination,
@@ -2073,8 +2082,8 @@ export class WorkflowService {
       draft.auditLogs.push({
         id: generateErpId('aud'),
         timestamp: new Date().toISOString(),
-        userId: 'usr-admin',
-        userName: params.inspectorName,
+        userId: actorId || 'usr-admin',
+        userName: actorName || inspectorName,
         module: 'مراقبة الجودة',
         action: 'create',
         recordId: inspId,
@@ -4941,6 +4950,16 @@ export class WorkflowService {
     if (!item) return { success: false, error: 'الصنف غير معرف' };
     if (Number(params.inspectedQuantity) <= 0) return { success: false, error: 'الكمية المفحوصة يجب أن تكون أكبر من صفر' };
 
+    // BUG-4 of the 2026-12-06 live test report: the inspector on the report and
+    // in the audit log was whatever the form said (a hard-coded name), not the
+    // user who actually issued the inspection. Resolve the acting user once and
+    // use it for both, falling back to the caller's values when there is no
+    // signed-in session (tests, scripts).
+    const actor = AuthService.getCurrentSession()?.user;
+    const actorId = params.userId || actor?.id;
+    const actorName = params.userName || actor?.name || actor?.username || params.inspectorName;
+    const inspectorName = actorName || params.inspectorName || '';
+
     const routing = qualityDestinationRouting(params.destination);
     const sourceWh = params.sourceWarehouseId || 'wh-local';
 
@@ -5021,7 +5040,7 @@ export class WorkflowService {
       batchNumber: params.batchNumber,
       inspectedQuantity: params.inspectedQuantity,
       date: params.date,
-      inspectorName: params.inspectorName,
+      inspectorName,
       result: params.result,
       reason: params.reason,
       destination: params.destination,
@@ -5035,8 +5054,8 @@ export class WorkflowService {
       draft.auditLogs.push({
         id: generateErpId('aud'),
         timestamp: new Date().toISOString(),
-        userId: params.userId || 'usr-admin',
-        userName: params.inspectorName,
+        userId: actorId || 'usr-admin',
+        userName: actorName || inspectorName,
         module: 'مراقبة الجودة',
         action: 'create',
         recordId: inspId,

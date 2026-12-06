@@ -4,6 +4,7 @@ import {
   AlertTriangle, Filter, Search
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
+import { AuthService } from '../../services/auth';
 import { WorkflowService } from '../../services/workflows';
 import { QualityResult, QualityDestination } from '../../types/erp';
 
@@ -19,7 +20,11 @@ export const QualityView: React.FC = () => {
   const [itemId, setItemId] = useState('');
   const [batchNumber, setBatchNumber] = useState('');
   const [inspectedQty, setInspectedQty] = useState(100);
-  const [inspectorName, setInspectorName] = useState('م. طارق كمال (مراقب الجودة)');
+  // BUG-4 fix: the inspector printed on the report and written to the audit log
+  // is the person actually signed in. It used to be a hard-coded
+  // "م. طارق كمال (مراقب الجودة)" whatever user issued the inspection.
+  const currentUser = AuthService.getCurrentSession()?.user;
+  const inspectorName = currentUser?.name || currentUser?.username || '';
   const [result, setResult] = useState<QualityResult>('passed');
   const [destination, setDestination] = useState<QualityDestination>('saleable');
   const [reason, setReason] = useState('');
@@ -69,6 +74,8 @@ export const QualityView: React.FC = () => {
       inspectedQuantity: Number(inspectedQty),
       date: new Date().toISOString().split('T')[0],
       inspectorName,
+      userId: currentUser?.id,
+      userName: currentUser?.name || currentUser?.username,
       result,
       destination,
       sourceWarehouseId: sourceWh,
@@ -316,6 +323,12 @@ export const QualityView: React.FC = () => {
                   <option value="scrap">مستودع الهالك والسكراب للبيع المنفصل (WH-05)</option>
                   <option value="recycling">إعادة تدوير وإرجاع للخامات (WH-01)</option>
                 </select>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+                المفتش المسجَّل على المحضر وسجل العمليات:{' '}
+                <span className="font-bold text-slate-800">{inspectorName || '—'}</span>{' '}
+                <span className="text-slate-500">(المستخدم الحالي — غير قابل للتعديل)</span>
               </div>
 
               <div>
