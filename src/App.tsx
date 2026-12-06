@@ -43,6 +43,7 @@ const UsersView = lazy(() => import('./components/modules/UsersView').then(m => 
 const SettingsView = lazy(() => import('./components/modules/SettingsView').then(m => ({ default: m.SettingsView })));
 const AuditLogView = lazy(() => import('./components/modules/AuditLogView').then(m => ({ default: m.AuditLogView })));
 import { TestRunnerModal } from './components/modules/TestRunnerModal';
+import { ModuleService } from './services/modules';
 
 export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
@@ -59,6 +60,10 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('yz_erp_active_tab', activeTab);
   }, [activeTab]);
+
+  // YZ-68 (بند 16): موديول مقفول لنشاط الشركة مبيتفتحش حتى لو وصلناه بالتاب بتاعه
+  // (رابط محفوظ أو انتقال داخلي) — بتظهر رسالة بتقول السبب وطريق التفعيل.
+  const moduleBlocked = !ModuleService.isEnabled(activeTab);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   // ITEM 18 — contextual sub-target (e.g. dashboard card → a specific report).
   const [reportsSub, setReportsSub] = useState<ReportType | undefined>(undefined);
@@ -230,7 +235,19 @@ export function App() {
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto animate-fade-in">
-          {activeTab === 'dashboard' && (
+          {moduleBlocked && (
+            <div className="bg-white rounded-2xl border border-amber-300 shadow-xs p-6 text-right space-y-3">
+              <h2 className="font-black text-base text-slate-900">الشاشة دي مش مفعّلة للشركة</h2>
+              <p className="text-xs text-slate-600 leading-6">{ModuleService.disabledReason(activeTab)}</p>
+              <button
+                onClick={() => setActiveTab('dashboard')}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs"
+              >
+                رجوع للوحة القيادة
+              </button>
+            </div>
+          )}
+          {!moduleBlocked && activeTab === 'dashboard' && (
             <DashboardView
               onNavigateTab={(tab, sub, drill) => {
                 setReportsSub(sub as ReportType | undefined);
@@ -245,36 +262,36 @@ export function App() {
               downloaded the first time a user opens it this session
               (instant on every later visit — the browser caches the chunk). */}
           <Suspense fallback={<Skeleton />}>
-            {activeTab === 'items' && <ProductsMasterView />}
-            {activeTab === 'sales' && <SalesView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
-            {activeTab === 'cashier' && <CashierView />}
-            {activeTab === 'purchasing' && <PurchasingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
-            {activeTab === 'inventory' && <InventoryView />}
-            {activeTab === 'manufacturing' && <ManufacturingView />}
-            {activeTab === 'quality' && <QualityView />}
-            {activeTab === 'costing' && <CostingView />}
-            {activeTab === 'customers' && <CustomersView />}
-            {activeTab === 'suppliers' && <SuppliersView />}
-            {activeTab === 'representatives' && <RepresentativesView />}
-            {activeTab === 'export' && <ExportView onNavigateTab={(tab) => setActiveTab(tab as NavTab)} />}
-            {activeTab === 'treasury' && <TreasuryView />}
-            {activeTab === 'banks' && <BanksView />}
-            {activeTab === 'cheques' && <ChequesView />}
-            {activeTab === 'expenses' && <ExpensesView />}
-            {activeTab === 'payroll' && <PayrollView />}
-            {activeTab === 'accounting' && <AccountingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
-            {activeTab === 'opening' && <OpeningBalancesView />}
-            {activeTab === 'reports' && (
+            {!moduleBlocked && activeTab === 'items' && <ProductsMasterView />}
+            {!moduleBlocked && activeTab === 'sales' && <SalesView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
+            {!moduleBlocked && activeTab === 'cashier' && <CashierView />}
+            {!moduleBlocked && activeTab === 'purchasing' && <PurchasingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
+            {!moduleBlocked && activeTab === 'inventory' && <InventoryView />}
+            {!moduleBlocked && activeTab === 'manufacturing' && <ManufacturingView />}
+            {!moduleBlocked && activeTab === 'quality' && <QualityView />}
+            {!moduleBlocked && activeTab === 'costing' && <CostingView />}
+            {!moduleBlocked && activeTab === 'customers' && <CustomersView />}
+            {!moduleBlocked && activeTab === 'suppliers' && <SuppliersView />}
+            {!moduleBlocked && activeTab === 'representatives' && <RepresentativesView />}
+            {!moduleBlocked && activeTab === 'export' && <ExportView onNavigateTab={(tab) => setActiveTab(tab as NavTab)} />}
+            {!moduleBlocked && activeTab === 'treasury' && <TreasuryView />}
+            {!moduleBlocked && activeTab === 'banks' && <BanksView />}
+            {!moduleBlocked && activeTab === 'cheques' && <ChequesView />}
+            {!moduleBlocked && activeTab === 'expenses' && <ExpensesView />}
+            {!moduleBlocked && activeTab === 'payroll' && <PayrollView />}
+            {!moduleBlocked && activeTab === 'accounting' && <AccountingView drilldown={drilldown} onClearDrilldown={() => setDrilldown(null)} />}
+            {!moduleBlocked && activeTab === 'opening' && <OpeningBalancesView />}
+            {!moduleBlocked && activeTab === 'reports' && (
               <ReportsView
                 initialReport={reportsSub}
                 onNavigateTab={(tab) => setActiveTab(tab as NavTab)}
               />
             )}
-            {activeTab === 'users' && <UsersView />}
-            {activeTab === 'settings' && (
+            {!moduleBlocked && activeTab === 'users' && <UsersView />}
+            {!moduleBlocked && activeTab === 'settings' && (
               <SettingsView openTestRunner={() => setIsTestRunnerOpen(true)} />
             )}
-            {activeTab === 'audit' && <AuditLogView />}
+            {!moduleBlocked && activeTab === 'audit' && <AuditLogView />}
           </Suspense>
         </main>
       </div>

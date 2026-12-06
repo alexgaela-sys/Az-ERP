@@ -94,6 +94,11 @@ export interface Company {
    *  'manufacturing' — nothing is hidden, to avoid surprising existing
    *  users. */
   businessType?: 'manufacturing' | 'trading' | 'services';
+  /**
+   * YZ-68 (بند 16): الموديولات المفعّلة فعليًا للشركة. غيابها = افتراضي نوع
+   * النشاط (شوف src/services/modules.ts). بتتحفظ من إعدادات الشركة.
+   */
+  enabledModules?: string[];
 }
 
 export type WarehouseType = 

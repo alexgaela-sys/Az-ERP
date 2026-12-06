@@ -2,6 +2,8 @@
 // All writes go through CompanySettingsService → validated, audited, persisted
 // in the database store the app reads (browser localStorage).
 import React, { useRef, useState } from 'react';
+import { MODULE_DEFS, ModuleService } from '../../../services/modules';
+import { AuthService } from '../../../services/auth';
 import { Building2, ImageUp, Save, Trash2 } from 'lucide-react';
 import { erpDb, CLOUD_STORAGE_MODE } from '../../../services/db';
 import { CompanySettingsService } from '../../../services/companySettings';
@@ -63,6 +65,8 @@ export const CompanySettingsSection: React.FC = () => {
     logoDataUrl: company.logoDataUrl || '',
     businessType: company.businessType || 'manufacturing',
   });
+  // YZ-68 (بند 16): تبديل الموديولات بيحفظ فورًا، والتيك ده بيعيد الرسم.
+  const [moduleTick, setModuleTick] = useState(0);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -236,6 +240,57 @@ export const CompanySettingsSection: React.FC = () => {
               </div>
               <p className="text-[10px] text-slate-500 mt-1">
                 "تجارة" و"خدمات" بيخفوا شاشات الإنتاج والجودة والتكاليف من القائمة الجانبية (تقدر ترجعها تاني من هنا في أي وقت).
+              </p>
+            </div>
+
+            <div className="sm:col-span-2 border-t border-slate-200 pt-3 mt-1" key={moduleTick}>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-[11px] font-bold text-slate-700">
+                  الموديولات المفعّلة — النشاط الحالي: {ModuleService.businessTypeLabel()}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const session = AuthService.getCurrentSession();
+                    const r = ModuleService.resetToDefaults({ userId: session?.user.id, userName: session?.user.name });
+                    setModuleTick(t => t + 1);
+                    setMessage(r.success
+                      ? { tone: 'ok', text: `رجّعت الموديولات لافتراضي نشاط ${ModuleService.businessTypeLabel()}.` }
+                      : { tone: 'error', text: r.error || 'تعذر الرجوع للافتراضي' });
+                  }}
+                  className="text-[11px] font-bold text-slate-600 underline cursor-pointer"
+                >
+                  رجّع الافتراضي حسب النشاط
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {MODULE_DEFS.map(m => {
+                  const on = ModuleService.isEnabled(m.key);
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      disabled={!!m.core}
+                      title={m.core ? 'موديول أساسي — مش بيتقفل' : (on ? 'اضغط للقفل' : 'اضغط للتفعيل')}
+                      onClick={() => {
+                        const session = AuthService.getCurrentSession();
+                        const r = ModuleService.setEnabled(m.key, !on, { userId: session?.user.id, userName: session?.user.name });
+                        setModuleTick(t => t + 1);
+                        setMessage(r.success
+                          ? { tone: 'ok', text: `${on ? 'اتقفل' : 'اتفعّل'} موديول «${m.labelAr}» — القائمة الجانبية والوصول بالتاب اتحدّثوا.` }
+                          : { tone: 'error', text: r.error || 'تعذر تغيير الموديول' });
+                      }}
+                      className={`py-1.5 px-2 rounded-xl text-[11px] font-bold border text-right cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                        on ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-slate-50 border-slate-300 text-slate-500'
+                      }`}
+                    >
+                      {on ? '✓ ' : '✕ '}{m.labelAr}{m.core ? ' (أساسي)' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1.5">
+                الموديول المقفول بيختفي من القائمة، ومش بيتفتح حتى لو اتنقل له بالتاب بتاعه — بيقول للمستخدم إنه مقفول ويرجع للوحة القيادة. الافتراضي بييجي من نوع النشاط، وأي تغيير بيتسجل في سجل التدقيق.
               </p>
             </div>
           </div>

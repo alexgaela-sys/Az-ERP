@@ -9,6 +9,7 @@ import {
 import { User } from '../../types/erp';
 import { PermissionService } from '../../services/permissions';
 import { erpDb } from '../../services/db';
+import { ModuleService } from '../../services/modules';
 
 export type NavTab =
   | 'dashboard'
@@ -137,15 +138,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const toggleGroup = (title: string) =>
     setCollapsed(prev => ({ ...prev, [title]: !prev[title] }));
 
-  // A trading or services business has no production floor: hide the whole
-  // manufacturing/quality/costing group rather than show empty, confusing
-  // screens. Undefined businessType (companies created before this field
-  // existed) behaves like 'manufacturing' — nothing hidden.
-  const businessType = erpDb.getSnapshot().company.businessType;
-  const visibleGroups =
-    businessType === 'trading' || businessType === 'services'
-      ? NAV_GROUPS.filter(g => g.titleAr !== 'الإنتاج والجودة')
-      : NAV_GROUPS;
+  // YZ-68 (بند 16): القائمة بتتبع الموديولات المفعّلة للشركة (نوع النشاط +
+  // إعدادات الشركة)، مش نوع النشاط لوحده — والقفل بيتنفذ كمان على الوصول
+  // بالتاب نفسه في App، فمفيش شاشة مقفولة تتفتح من الرابط.
+  const visibleGroups = NAV_GROUPS
+    .map(g => ({ ...g, items: g.items.filter(item => ModuleService.isEnabled(item.id)) }))
+    .filter(g => g.items.length > 0);
 
   return (
     <>
