@@ -486,6 +486,18 @@ export class WorkflowService {
     const customer = db.customers.find(c => c.id === params.customerId);
     if (!customer) return { success: false, error: 'العميل غير مسجل بالنظام' };
 
+    // YZ-47 (تقرير الاختبار 2026-12-06): فاتورة محفوظة بطريقة دفع فاضية كانت
+    // بترحّل القيد على حساب العملاء (1105/1106) من غير ما تلمس كارت العميل،
+    // لأن تحديث الكارت مشروط بـ credit/cheque — فالكارت مايتحركش، والتحصيل
+    // بعدها يقول «مفيش مديونية» على الرغم إن الفاتورة مرحّلة. نرفض الحفظ بدل
+    // ترحيل فاتورة بطريقة دفع غير معروفة.
+    if (!(['cash', 'credit', 'bank_transfer', 'cheque'] as string[]).includes(params.paymentMethod)) {
+      return {
+        success: false,
+        error: 'طريقة الدفع غير محددة: اختر نقدًا أو آجل على الحساب أو تحويل بنكي أو شيك قبل حفظ الفاتورة.',
+      };
+    }
+
     // YZ-14 fix: nothing stopped the exact same order being submitted twice
     // (two separate auto-numbered invoices, same customer/date/items/prices —
     // the reported symptom was literally two such invoices back to back).
