@@ -185,6 +185,14 @@ export interface Item {
   active: boolean;
   minStockLevel: number;
   isTest?: boolean;
+  /**
+   * YZ-60 — does this ITEM need an approved quality inspection before its stock
+   * may be used? Undefined = follow the item-type default (finished goods yes,
+   * everything else no), so an item card only stores an explicit choice when the
+   * user makes one. A raw material that needs inspection (some do, some don't)
+   * carries true here.
+   */
+  requiresQualityInspection?: boolean;
 }
 
 /**
@@ -208,6 +216,10 @@ export interface Batch {
   isTest?: boolean;
   /** YZ-58 — QC state of this batch (see QualityStatus). */
   qualityStatus?: QualityStatus;
+  /** YZ-60 — the movement that created this batch ('production_output' /
+   *  'purchase_receipt' / ...), so the QC screen can show what kind of
+   *  inspection a waiting batch needs. */
+  originMovementType?: InventoryMovementType;
   qualityInspectionId?: string;
   qualityInspectedAt?: string;
 }

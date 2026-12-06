@@ -312,6 +312,9 @@ export class InventoryEngine {
    */
   public static requiresQualityInspection(item: Item | undefined): boolean {
     if (!item) return false;
+    // YZ-60: the ITEM's own flag wins; the item-type setting is only the default
+    // (finished goods need inspection, most raw materials do not — but some do).
+    if (typeof item.requiresQualityInspection === 'boolean') return item.requiresQualityInspection;
     return SettingsService.getQcRequiredItemTypes().includes(item.itemType);
   }
 
@@ -496,6 +499,14 @@ export class InventoryEngine {
       }
     }
 
+    // YZ-60: raw material still waiting for its incoming inspection may not be
+    // consumed by production. Sales and transfers have their own gates at the
+    // document level; this one closes the material-issue path.
+    if (qtyOut > 0 && req.movementType === 'production_issue') {
+      const pendingQcIssue = this.pendingInspectionViolation(req.itemId, req.warehouseId, qtyOut, batchNumberForIssue, req.date);
+      if (pendingQcIssue) return { success: false, error: pendingQcIssue };
+    }
+
     // ---- FIFO planning (pure, pre-mutation) ----
     const plan = this.planFifoConsumption(db, req.itemId, req.warehouseId, qtyOut, batchNumberForIssue);
     if (plan.shortfall > 0 && !req.allowNegative) {
@@ -540,10 +551,13 @@ export class InventoryEngine {
             quantity: qtyIn,
             unitCost: req.unitCost,
             isTest: req.isTest,
-            // YZ-58: finished-goods output from production starts AWAITING an
-            // approved inspection — it may not be sold, transferred or exported
-            // until QC records the inspection (QualityView -> «مفتوح»).
-            qualityStatus: req.movementType === 'production_output' && this.requiresQualityInspection(item)
+            originMovementType: req.movementType,
+            // YZ-58 / YZ-60: stock of an item that needs inspection arrives
+            // AWAITING approval — production output and purchases alike — and may
+            // not be sold, consumed, transferred or exported until QC records an
+            // approved inspection (QualityView -> «مفتوح»).
+            qualityStatus: (req.movementType === 'production_output' || req.movementType === 'purchase_receipt')
+              && this.requiresQualityInspection(item)
               ? 'pending'
               : undefined,
           });
@@ -748,6 +762,7 @@ export class InventoryEngine {
             qualityStatus: srcBatch?.qualityStatus,
             qualityInspectionId: srcBatch?.qualityInspectionId,
             qualityInspectedAt: srcBatch?.qualityInspectedAt,
+            originMovementType: srcBatch?.originMovementType,
           });
         }
       }

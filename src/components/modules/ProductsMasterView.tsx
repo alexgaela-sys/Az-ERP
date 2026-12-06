@@ -11,6 +11,7 @@ import { MasterDataService } from '../../services/masterData';
 import { AuthService } from '../../services/auth';
 import { InventoryEngine } from '../../services/inventory';
 import { DEMO_MODE } from '../../services/demoMode';
+import { SettingsService } from '../../services/settings';
 
 /** The demo shows neutral packaging wording; the real system keeps its own. */
 const FAMILY_LABEL: Record<ProductFamily, string> = DEMO_MODE
@@ -52,6 +53,9 @@ export const ProductsMasterView: React.FC = () => {
   const [active, setActive] = useState(true);
   const [trackBatch, setTrackBatch] = useState(true);
   const [trackExpiry, setTrackExpiry] = useState(true);
+  // YZ-60 — «يتطلب فحص جودة عند الاستلام»: undefined = follow the item-type default.
+  const [qcRequired, setQcRequired] = useState<boolean | undefined>(undefined);
+  const [qcFilter, setQcFilter] = useState<'all' | 'yes' | 'no'>('all');
 
   const unitsMap = new Map(db.units.map(u => [u.id, u.nameAr]));
 
@@ -103,6 +107,7 @@ export const ProductsMasterView: React.FC = () => {
     setActive(true);
     setTrackBatch(true);
     setTrackExpiry(true);
+    setQcRequired(undefined);
     setModalMode('create');
     setSelectedItem(null);
   };
@@ -130,6 +135,7 @@ export const ProductsMasterView: React.FC = () => {
     setActive(item.active);
     setTrackBatch(item.trackBatch);
     setTrackExpiry(item.trackExpiry);
+    setQcRequired(item.requiresQualityInspection);
     setModalMode('edit');
   };
 
@@ -175,6 +181,7 @@ export const ProductsMasterView: React.FC = () => {
       vatCategory,
       trackBatch,
       trackExpiry,
+      requiresQualityInspection: qcRequired,
       expiryPeriodDays: Number(expiryPeriodDays) || 0,
       standardCost: Number(standardCost) || 0,
       actualCost: Number(actualCost) || 0,
@@ -214,8 +221,10 @@ export const ProductsMasterView: React.FC = () => {
     const matchesStatus = statusFilter === 'all' || 
       (statusFilter === 'active' && item.active) || 
       (statusFilter === 'inactive' && !item.active);
+    const needsQc = InventoryEngine.requiresQualityInspection(item);
+    const matchesQc = qcFilter === 'all' || (qcFilter === 'yes' ? needsQc : !needsQc);
 
-    return matchesSearch && matchesFamily && matchesType && matchesStatus;
+    return matchesSearch && matchesFamily && matchesType && matchesStatus && matchesQc;
   });
 
   const totalFinished = db.items.filter(i => i.itemType === 'finished_product').length;
@@ -357,6 +366,17 @@ export const ProductsMasterView: React.FC = () => {
               <option value="all">كل الحالات</option>
               <option value="active">الأصناف النشطة</option>
               <option value="inactive">المعطلة / الموقوفة</option>
+            </select>
+
+            {/* YZ-60: أصناف تتطلب فحص جودة */}
+            <select
+              value={qcFilter}
+              onChange={(e) => setQcFilter(e.target.value as 'all' | 'yes' | 'no')}
+              className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold focus:outline-none focus:border-amber-500"
+            >
+              <option value="all">الفحص: الكل</option>
+              <option value="yes">أصناف تتطلب فحص جودة</option>
+              <option value="no">أصناف بدون فحص جودة</option>
             </select>
           </div>
         </div>
@@ -750,6 +770,30 @@ export const ProductsMasterView: React.FC = () => {
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* YZ-60: QC requirement per ITEM (the item type is only the default) */}
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2.5">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={modalMode === 'view'}
+                    checked={qcRequired !== undefined
+                      ? qcRequired
+                      : SettingsService.getQcRequiredItemTypes().includes(itemType)}
+                    onChange={(e) => setQcRequired(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="text-xs font-bold text-slate-700">
+                    يتطلب فحص جودة عند الاستلام
+                    <span className="block text-[11px] font-medium text-slate-500 mt-0.5">
+                      {qcRequired === undefined
+                        ? 'ماشي على افتراضي التصنيف — علّم الخانة أو شيلها عشان تحدده لهذا الصنف بالتحديد.'
+                        : 'إعداد صريح لهذا الصنف (بيتجاوز افتراضي التصنيف).'}
+                      {' '}الرصيد الداخل بيتولد «مفتوح» وممنوع من البيع/الاستهلاك/التحويل لحد محضر فحص معتمد.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               {/* Row 5: Expiry & Status */}

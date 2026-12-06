@@ -9,6 +9,7 @@ import { AuthService } from '../../services/auth';
 import { AuthorizationService } from '../../services/authorization';
 import { WorkflowService } from '../../services/workflows';
 import { SettingsService } from '../../services/settings';
+import { InventoryEngine } from '../../services/inventory';
 import { QualityResult, QualityDestination, ItemType, Batch } from '../../types/erp';
 
 export const QualityView: React.FC = () => {
@@ -23,6 +24,8 @@ export const QualityView: React.FC = () => {
   const [openItemFilter, setOpenItemFilter] = useState('');
   const [openWhFilter, setOpenWhFilter] = useState('');
   const [openMinDays, setOpenMinDays] = useState('');
+  /** YZ-60 — نوع الفحص: استلام خامة / إنتاج تام. */
+  const [openKind, setOpenKind] = useState('');
   const [showQcSettings, setShowQcSettings] = useState(false);
   const [qcTypes, setQcTypes] = useState<ItemType[]>(() => SettingsService.getQcRequiredItemTypes());
 
@@ -126,16 +129,17 @@ export const QualityView: React.FC = () => {
     .filter(b => (b.quantity || 0) > 0)
     .filter(b => !quarantineWarehouseIds.includes(b.warehouseId))
     .filter(b => b.qualityStatus === 'pending' || b.qualityStatus === 'rejected')
-    .filter(b => {
-      const itm = items.find(i => i.id === b.itemId);
-      return itm ? qcRequiredTypes.includes(itm.itemType) : false;
-    })
+    .filter(b => InventoryEngine.requiresQualityInspection(items.find(i => i.id === b.itemId)))
     .map(b => ({
       batch: b as Batch,
       itemNameAr: items.find(i => i.id === b.itemId)?.nameAr || b.itemId,
       warehouseNameAr: whMap.get(b.warehouseId) || b.warehouseId,
       days: daysWaiting(b.productionDate),
+      kind: b.originMovementType === 'purchase_receipt' ? 'استلام خامة'
+        : b.originMovementType === 'production_output' ? 'إنتاج تام'
+        : 'أخرى',
     }))
+    .filter(r => (openKind ? r.kind === openKind : true))
     .filter(r => (openItemFilter ? r.batch.itemId === openItemFilter : true))
     .filter(r => (openWhFilter ? r.batch.warehouseId === openWhFilter : true))
     .filter(r => (openMinDays.trim() ? r.days >= Number(openMinDays) : true))
@@ -144,17 +148,15 @@ export const QualityView: React.FC = () => {
   const openTotalCount = db.batches
     .filter(b => (b.quantity || 0) > 0 && !quarantineWarehouseIds.includes(b.warehouseId)
       && (b.qualityStatus === 'pending' || b.qualityStatus === 'rejected'))
-    .filter(b => {
-      const itm = items.find(i => i.id === b.itemId);
-      return itm ? qcRequiredTypes.includes(itm.itemType) : false;
-    }).length;
+    .filter(b => InventoryEngine.requiresQualityInspection(items.find(i => i.id === b.itemId)))
+    .length;
 
   /** Managers only: quality:approve governs both the QC setting and the override. */
   const canApproveQc = AuthorizationService.enforce('quality', 'approve').allowed;
 
   /** Open the inspection form pre-filled from a real awaiting batch. */
   const handleOpenAddFor = (b: Batch) => {
-    setDocumentType('production_output');
+    setDocumentType(b.originMovementType === 'purchase_receipt' ? 'purchase_receipt' : 'production_output');
     setSourceWh(b.warehouseId);
     setItemId(b.itemId);
     setBatchNumber(b.batchNumber);
@@ -267,8 +269,9 @@ export const QualityView: React.FC = () => {
           <div>
             <h3 className="font-bold text-xs text-slate-800">أنواع الأصناف التي تحتاج فحص جودة معتمد قبل الخروج من المخزن</h3>
             <p className="text-[11px] text-slate-500 mt-1">
-              أي تشغيلة إنتاج من الأنواع المختارة بتتولد «مفتوحة» وممنوعة من البيع/التحويل/التصدير لحد ما يتسجل محضر فحص معتمد.
-              الخامات ومواد التعبئة خارج البوابة افتراضيًا.
+              الأنواع المختارة هنا هي الافتراضي لكل صنف جديد. العلم الفعلي على مستوى الصنف نفسه من بطاقة الصنف
+              («يتطلب فحص جودة عند الاستلام»)، فتغييره لصنف معيّن بيلغي هذا الافتراضي له. أي صنف عليه العلم بيتولد رصيده
+              «مفتوح» وممنوع من البيع/الاستهلاك/التحويل/التصدير لحد ما يتسجل محضر فحص معتمد.
             </p>
           </div>
           <div className="flex flex-wrap gap-3">
@@ -303,14 +306,24 @@ export const QualityView: React.FC = () => {
             </span>
           </div>
 
-          <div className="p-3 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2 bg-white">
+          <div className="p-3 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white">
+            <select
+              value={openKind}
+              onChange={(e) => setOpenKind(e.target.value)}
+              className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold"
+            >
+              <option value="">كل أنواع الفحص</option>
+              <option value="إنتاج تام">إنتاج تام</option>
+              <option value="استلام خامة">استلام خامة</option>
+              <option value="أخرى">أخرى</option>
+            </select>
             <select
               value={openItemFilter}
               onChange={(e) => setOpenItemFilter(e.target.value)}
               className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
             >
               <option value="">كل الأصناف</option>
-              {items.filter(i => qcRequiredTypes.includes(i.itemType)).map(i => (
+              {items.filter(i => InventoryEngine.requiresQualityInspection(i)).map(i => (
                 <option key={i.id} value={i.id}>{i.nameAr} [{i.code}]</option>
               ))}
             </select>
@@ -337,6 +350,7 @@ export const QualityView: React.FC = () => {
           <table className="w-full text-right text-xs">
             <thead className="bg-slate-100 text-slate-700 font-bold">
               <tr>
+                <th className="p-3.5">نوع الفحص</th>
                 <th className="p-3.5">الصنف</th>
                 <th className="p-3.5">رقم التشغيلة</th>
                 <th className="p-3.5">المخزن</th>
@@ -350,13 +364,18 @@ export const QualityView: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {openBatches.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     لا توجد تشغيلات مستنية فحص جودة — كل التشغيلات المعتمدة مفتوحة للبيع
                   </td>
                 </tr>
               ) : (
                 openBatches.map(r => (
                   <tr key={r.batch.id} className="hover:bg-slate-50">
+                    <td className="p-3.5">
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        r.kind === 'استلام خامة' ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'
+                      }`}>{r.kind}</span>
+                    </td>
                     <td className="p-3.5 font-bold text-slate-800">{r.itemNameAr}</td>
                     <td className="p-3.5 font-mono text-slate-900">{r.batch.batchNumber}</td>
                     <td className="p-3.5 text-slate-700">{r.warehouseNameAr}</td>
