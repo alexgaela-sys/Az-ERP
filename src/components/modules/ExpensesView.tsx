@@ -8,10 +8,13 @@ import { WorkflowService } from '../../services/workflows';
 import { MasterDataService } from '../../services/masterData';
 import { AuthService } from '../../services/auth';
 import { Expense } from '../../types/erp';
+import { AccrualsView } from './AccrualsView';
 
 export const ExpensesView: React.FC = () => {
   const db = erpDb.getSnapshot();
   const [showAddModal, setShowAddModal] = useState(false);
+  // YZ-63 — المصروفات المستحقة والمقدمة (إطفاء) داخل موديول المصروفات نفسه.
+  const [moduleTab, setModuleTab] = useState<'expenses' | 'accruals'>('expenses');
 
   // Form State
   const [glAccountId, setGlAccountId] = useState('acc-6101');
@@ -88,6 +91,28 @@ export const ExpensesView: React.FC = () => {
     setReference('');
   };
 
+  if (moduleTab === 'accruals') {
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setModuleTab('expenses')}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50"
+          >
+            المصروفات
+          </button>
+          <button
+            onClick={() => setModuleTab('accruals')}
+            className="px-3 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs"
+          >
+            المستحقات والمقدمات
+          </button>
+        </div>
+        <AccrualsView />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -100,6 +125,12 @@ export const ExpensesView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setModuleTab('accruals')}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs shadow-xs transition"
+          >
+            <span>المستحقات والمقدمات</span>
+          </button>
           <button
             onClick={() => { setShowCostCenters(true); setCcError(null); }}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs shadow-xs transition"

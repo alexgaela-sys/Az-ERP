@@ -10,6 +10,7 @@ import {
   StandardCostRate, SalesForecast, AccountMapping, AuditLog, User, ExportShipment,
   ProductFamily, ProductionPayrollDistribution, ScrapSaleDocument, AppSettings,
   InvoiceTemplateSettings, WithholdingAdjustment, FxRate, VoucherApprovalRequest,
+  AccrualDocument,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -147,6 +148,8 @@ export interface ERPDatabaseSchema {
   bankTransactions: BankTransaction[];
   treasuryTransactions: TreasuryTransaction[];
   expenses: Expense[];
+  /** YZ-63 — مصروفات مستحقة ومقدمة (إطفاء على الفترات). */
+  accruals: AccrualDocument[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -363,6 +366,8 @@ export const INITIAL_ACCOUNTS: Account[] = [
   // YZ-62 — الخزينة حسب العملة: خزينة دولار منفصلة عن خزينة الجنيه، فالنقد
   // الدولاري بيتراقب بالدولار ويُعاد تقييمه بالجنيه في نهاية الفترة.
   { id: 'acc-1117', code: '1117', nameAr: 'الخزينة - دولار أمريكي', nameEn: 'Cash on Hand - USD', category: 'Assets', isHeader: false, parentId: 'acc-11', level: 3, currentBalance: 0 },
+  // YZ-63 — مصروفات مقدمة (إيجار/تأمين/اشتراكات مدفوعة مقدماً) تُطفأ شهرياً.
+  { id: 'acc-1118', code: '1118', nameAr: 'مصروفات مقدمة (تُطفأ على الفترات)', nameEn: 'Prepaid Expenses', category: 'Assets', isHeader: false, parentId: 'acc-11', level: 3, currentBalance: 0 },
 
   // 2 الخصوم (Liabilities)
   { id: 'acc-2', code: '2', nameAr: 'الالتزامات والخصوم', nameEn: 'Liabilities', category: 'Liabilities', isHeader: true, level: 1, currentBalance: 0 },
@@ -441,6 +446,8 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
   // Cash, Banks, Cheques
   cash_treasury: 'acc-1101',
   cash_usd_treasury: 'acc-1117',
+  prepaid_expenses: 'acc-1118',
+  accrued_expenses: 'acc-2104',
   bank_egp: 'acc-1102',
   bank_usd: 'acc-1103',
   cheques_under_collection: 'acc-1104',
@@ -1440,6 +1447,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     bankAccounts: INITIAL_BANK_ACCOUNTS.map(b => ({ ...b })),
     bankTransactions: [],
     treasuryTransactions: [],
+    accruals: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
@@ -1515,6 +1523,8 @@ export function applyEmployeeCipLoanAccountsMigration(db: ERPDatabaseSchema): ER
   add({ id: 'acc-1116', code: '1116', nameAr: 'سلف الموظفين', nameEn: 'Employee Advances', category: 'Assets', isHeader: false, parentId: 'acc-11', level: 3, currentBalance: 0 });
   // YZ-62 — خزينة الدولار (تُضاف لكل قاعدة قائمة، ولا تلمس أي رصيد).
   add({ id: 'acc-1117', code: '1117', nameAr: 'الخزينة - دولار أمريكي', nameEn: 'Cash on Hand - USD', category: 'Assets', isHeader: false, parentId: 'acc-11', level: 3, currentBalance: 0 });
+  // YZ-63 — مصروفات مقدمة (تُضاف لكل قاعدة قائمة، ولا تلمس أي رصيد).
+  add({ id: 'acc-1118', code: '1118', nameAr: 'مصروفات مقدمة (تُطفأ على الفترات)', nameEn: 'Prepaid Expenses', category: 'Assets', isHeader: false, parentId: 'acc-11', level: 3, currentBalance: 0 });
   add({ id: 'acc-12', code: '12', nameAr: 'الأصول غير المتداولة', nameEn: 'Non-Current Assets', category: 'Assets', isHeader: true, parentId: 'acc-1', level: 2, currentBalance: 0 });
   add({ id: 'acc-1201', code: '1201', nameAr: 'أعمال تحت التنفيذ (تجهيزات وإنشاءات)', nameEn: 'Construction in Progress', category: 'Assets', isHeader: false, parentId: 'acc-12', level: 3, currentBalance: 0 });
   add({ id: 'acc-2105', code: '2105', nameAr: 'قروض وأقساط (قرض سيارة)', nameEn: 'Loans & Instalments', category: 'Liabilities', isHeader: false, parentId: 'acc-21', level: 3, currentBalance: 0 });

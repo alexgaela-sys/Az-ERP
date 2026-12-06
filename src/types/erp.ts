@@ -941,6 +941,56 @@ export interface TreasuryTransaction {
   toAccountId?: string;
 }
 
+/**
+ * YZ-63 — مصروف مستحق (يُسجَّل الآن ويُدفع بعدين) أو مصروف مقدم (يُدفع الآن
+ * ويُطفأ على فترات). الاثنان بنفس المستند: حساب المصروف + حساب الطرف الآخر
+ * (2104 مستحق / 1118 مقدم)، والمتبقي هو اللي لسه بيتحمّل أو لسه بيتدفع.
+ */
+export interface AccrualScheduleLine {
+  id: string;
+  date: string;
+  amount: number;
+  isPosted: boolean;
+  journalEntryId?: string;
+}
+
+export interface AccrualSettlement {
+  id: string;
+  date: string;
+  amount: number;
+  paymentMethod: 'cash' | 'bank';
+  bankAccountId?: string;
+  journalEntryId?: string;
+  createdByName?: string;
+}
+
+export interface AccrualDocument {
+  id: string;
+  docNumber: string;
+  kind: 'accrued' | 'prepaid';
+  date: string;
+  amount: number;
+  expenseAccountId: string;
+  balanceAccountId: string;
+  partyName?: string;
+  description: string;
+  status: 'open' | 'settled' | 'cancelled';
+  /** مصروف مقدم: عدد الفترات الشهرية اللي بيتطفأ عليها. */
+  months?: number;
+  monthlyAmount?: number;
+  /** المحمَّل فعلاً على المصروف (المقدم: المُطفأ / المستحق: المسدَّد). */
+  settledAmount: number;
+  remainingAmount: number;
+  schedule: AccrualScheduleLine[];
+  settlements: AccrualSettlement[];
+  journalEntryId?: string;
+  reversalJournalId?: string;
+  isTest?: boolean;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt: string;
+}
+
 export interface CostCenter {
   id: string;
   code: string;
