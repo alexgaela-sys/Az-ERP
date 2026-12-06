@@ -12,6 +12,7 @@ import { priceFor, channelForCustomerType, currencyForChannel, warehouseForChann
 import { PermissionService } from '../../services/permissions';
 import { AuthService } from '../../services/auth';
 import InvoicePrint from './InvoicePrint';
+import { FxRateCheckService } from '../../services/fxRateCheck';
 import { SalesInvoiceDetails } from '../salesInvoiceDetails';
 import { WithholdingSummary } from '../withholdingSummary';
 import { usePagination } from '../usePagination';
@@ -55,6 +56,8 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('credit');
   const [currency, setCurrency] = useState<'EGP' | 'USD'>('EGP');
   const [exchangeRate, setExchangeRate] = useState(db.company.currentUsdExchangeRate);
+  // YZ-52: هل المستخدم عدّل خانة سعر الصرف بنفسه؟ لو أيوه نحترم رقمه.
+  const [rateTouched, setRateTouched] = useState(false);
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
   // F5: invoice-level tax treatment (default = current behavior: line rates govern)
@@ -219,6 +222,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     setCurrency(derivedCurrency);
     setWarehouseId(derivedWarehouse);
     if (derivedChannel !== 'export') setExchangeRate(db.company.currentUsdExchangeRate);
+    else { setExchangeRate(FxRateCheckService.defaultUsdRateForDate(date, db.company.currentUsdExchangeRate).rate); setRateTouched(false); }
     setLines(prev => repriceLinesForChannel(prev, derivedChannel, taxTreatment === 'taxable'));
   };
 
@@ -252,6 +256,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     setCurrency(currencyForChannel(defaultChannel));
     setTaxTreatment('taxable');
     setExchangeRate(db.company.currentUsdExchangeRate);
+    setRateTouched(false);
     // Seed EXACTLY one line synchronously (STALE-01 fix): the old pattern
     // setLines([]) + setTimeout(addLine, 50) let addLine run against the
     // STALE `lines` closure of this render, resurrecting the previous
@@ -332,6 +337,16 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
       }
     }
 
+    // YZ-52: لو الخانة ما اتلمستش، الفاتورة تاخد السعر الافتراضي المحسوب
+    // (إعداد الشركة، وإلا الرسمي بتاريخ الفاتورة) — والحفظ ما يقعش بصمت.
+    const effectiveExchangeRate = currency === 'USD'
+      ? (rateTouched ? Number(exchangeRate) : usdDefault.rate)
+      : Number(exchangeRate);
+    if (currency === 'USD' && !(effectiveExchangeRate > 0)) {
+      setFormError('سعر الصرف مطلوب للفاتورة الدولارية: اكتب سعر الصرف (جنيه لكل دولار) أو اضبط سعر الشركة من الإعدادات.');
+      return;
+    }
+
     const payload = {
       customerId,
       channel,
@@ -341,7 +356,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
       custodyId: stockSource === 'rep_custody' ? (custodyId || undefined) : undefined,
       paymentMethod,
       currency,
-      exchangeRate,
+      exchangeRate: effectiveExchangeRate,
       date,
       notes,
       taxTreatment,
@@ -403,6 +418,9 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     channel === 'export' ? 'خارج نطاق فواتير التصدير' : '',
     taxTreatment === 'exempt' ? 'الفاتورة المعفاة ليس عليها وعاء خصم' : '',
   ].filter(Boolean).join('؛ ');
+
+  // YZ-52: السعر الافتراضي للفاتورة الدولارية (إعداد الشركة، وإلا الرسمي بتاريخ الفاتورة).
+  const usdDefault = FxRateCheckService.defaultUsdRateForDate(date, db.company.currentUsdExchangeRate);
 
   // Live form preview (read-only): subtotal → VAT → total → optional 1% → net due.
   const formSubtotal = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
@@ -772,6 +790,31 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                     <option value="cheque">شيك مصرفي</option>
                   </select>
                 </div>
+
+                {/* YZ-52: سعر الصرف ظاهر وقابل للتعديل في الفاتورة الدولارية.
+                    الافتراضي من إعدادات الشركة، ولو كان بعيد جدًا عن الرسمي
+                    نستخدم الرسمي بدل ما الحفظ يقع بصمت. */}
+                {currency === 'USD' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">سعر الصرف (ج.م لكل دولار)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={exchangeRate}
+                      onChange={(e) => { setRateTouched(true); setExchangeRate(Number(e.target.value)); }}
+                      className="w-full p-2 rounded-xl bg-amber-50 border border-amber-300 text-xs font-mono font-bold"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      إعداد الشركة: {db.company.currentUsdExchangeRate} · السعر الرسمي بتاريخ الفاتورة: {usdDefault.officialRate ?? '—'}
+                      {usdDefault.usedOfficial && (
+                        <span className="block text-amber-700 font-bold">
+                          سعر الشركة بعيد عن الرسمي — القيد هيترحّل بسعر {usdDefault.rate} إلا لو عدّلت الخانة.
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                )}
 
                 {/* F-WH-MANUAL: explicit per-invoice choice, OFF by default. */}
                 <div className="sm:col-span-2">

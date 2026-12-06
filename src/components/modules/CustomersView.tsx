@@ -15,6 +15,7 @@ import { channelForCustomerType, currencyForCustomerType } from '../../services/
 import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
+import { FxRateCheckService } from '../../services/fxRateCheck';
 
 export const CustomersView: React.FC = () => {
   const db = erpDb.getSnapshot();
@@ -292,7 +293,9 @@ export const CustomersView: React.FC = () => {
       customerId: showPaymentModal.id,
       amount: Number(paymentAmount),
       currency: showPaymentModal.currency,
-      exchangeRate: db.company.currentUsdExchangeRate,
+      exchangeRate: showPaymentModal.currency === 'USD'
+        ? FxRateCheckService.defaultUsdRateForDate(paymentDate, db.company.currentUsdExchangeRate).rate
+        : db.company.currentUsdExchangeRate,
       paymentMethod,
       bankAccountId: paymentMethod === 'bank' ? bankAccountId : undefined,
       chequeNumber: paymentMethod === 'cheque' ? chequeNumber : undefined,

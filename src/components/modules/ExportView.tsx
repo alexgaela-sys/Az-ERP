@@ -8,6 +8,7 @@ import { WorkflowService } from '../../services/workflows';
 import { AuthService } from '../../services/auth';
 import { PermissionService } from '../../services/permissions';
 import { ExportShipment } from '../../types/erp';
+import { FxRateCheckService } from '../../services/fxRateCheck';
 
 export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = ({ onNavigateTab }) => {
   const db = erpDb.getSnapshot();
@@ -122,7 +123,7 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
         <button
           onClick={() => {
             if (exportCustomers.length > 0) setCustomerId(exportCustomers[0].id);
-            setExchangeRate(db.company.currentUsdExchangeRate);
+            setExchangeRate(FxRateCheckService.defaultUsdRateForDate(shipmentDate, db.company.currentUsdExchangeRate).rate);
             setShowAddModal(true);
           }}
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition"
@@ -387,6 +388,9 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
                     onChange={(e) => setExchangeRate(Number(e.target.value))}
                     className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold"
                   />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    إعداد الشركة: {db.company.currentUsdExchangeRate} · الرسمي بتاريخ الشحنة: {FxRateCheckService.defaultUsdRateForDate(shipmentDate, db.company.currentUsdExchangeRate).officialRate ?? '—'}
+                  </p>
                 </div>
               </div>
 

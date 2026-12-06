@@ -115,6 +115,32 @@ export class FxRateCheckService {
   }
 
   /**
+   * YZ-52 (تقرير الاختبار 2026-12-06): السعر الافتراضي للمستند الدولاري.
+   * إعداد الشركة هو الافتراضي، لكن لو كان بعيد جدًا عن الرسمي (أو خارج النطاق
+   * المنطقي 5-500 لما مفيش سعر رسمي) نستخدم الرسمي بتاريخ المستند بدل ما
+   * الحفظ يقع بصمت. المستخدم يفضل يقدر يعدّل الرقم في المستند.
+   */
+  public static defaultUsdRateForDate(date: string, companyRate: number): {
+    rate: number; officialRate: number | null; officialRateDate: string | null; usedOfficial: boolean;
+  } {
+    const official = FxRateCheckService.getOfficialRateForDate(date);
+    const officialRate = official ? official.rate : null;
+    const company = Number(companyRate);
+    const outOfBand = (r: number) => {
+      if (!Number.isFinite(r) || r <= 0) return true;
+      if (officialRate) return Math.abs((r - officialRate) / officialRate) * 100 > 50;
+      return r < 5 || r > 500;
+    };
+    if (!outOfBand(company)) {
+      return { rate: company, officialRate, officialRateDate: official?.asOfDate ?? null, usedOfficial: false };
+    }
+    if (officialRate) {
+      return { rate: officialRate, officialRate, officialRateDate: official!.asOfDate, usedOfficial: true };
+    }
+    return { rate: company > 0 ? company : 0, officialRate, officialRateDate: null, usedOfficial: false };
+  }
+
+  /**
    * Classifies one USD document's recorded rate against the official rate
    * for its date. `currency` and `exchangeRate` are passed explicitly
    * (rather than a whole document) so this works uniformly across every
