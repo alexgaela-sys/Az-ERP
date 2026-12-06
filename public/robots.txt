@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /demo
+Allow: /$
+Disallow: /demo/stats
+Disallow: /demo/api/
+
+Sitemap: https://az-erp.abdalahfathelbab94.workers.dev/sitemap.xml

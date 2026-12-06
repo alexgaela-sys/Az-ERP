@@ -97,6 +97,13 @@ export default {
       });
     }
 
+    // /demo is the page customers land on from ads and shares: serve the
+    // landing document (SEO head + loading shell) instead of the app shell.
+    if (url.pathname === '/demo' || url.pathname === '/demo/') {
+      const landing = new URL('/demo.html', url.origin);
+      return env.ASSETS.fetch(new Request(landing.toString(), request));
+    }
+
     return env.ASSETS.fetch(request);
   },
 };

@@ -23,6 +23,17 @@ export default defineConfig(({ mode }) => {
       __APP_VERSION__: JSON.stringify(APP_VERSION),
     },
     plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        // Two pages: the app itself, and the /demo landing page that carries
+        // the SEO head (title, description, OG card, structured data) the demo
+        // link is shared with.
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          demo: path.resolve(__dirname, 'demo.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
