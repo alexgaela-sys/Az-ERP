@@ -395,16 +395,32 @@ export class InventoryEngine {
     if (qtyIn > 0 && qtyOut > 0) return { success: false, error: 'لا يمكن أن تكون الحركة إضافة وصرفًا في نفس الوقت' };
     if (qtyIn === 0 && qtyOut === 0) return { success: false, error: 'يجب تحديد كمية واردة أو منصرفة' };
 
-    // Batch integrity: a named batch must belong to this item
+    // Batch integrity: a named batch that is not this item's own batch must not
+    // block an issue when the item genuinely has stock in that warehouse.
+    //
+    // BUG-3 of the 2026-12-06 live test report: the quality-inspection form typed
+    // a batch number by hand (it was a free-text box), so a rejected inspection
+    // routed to the damaged/scrap warehouse failed with "التشغيلة غير موجودة لهذا
+    // الصنف" even though 4 cartons were sitting in the saleable warehouse. The
+    // batch number is now picked from the real batches, and when a stale/unknown
+    // number still arrives the issue falls back to FIFO over the item's own
+    // batches instead of refusing a physically possible movement.
+    let batchNumberForIssue = req.batchNumber;
     if (req.batchNumber) {
       const batchExists = db.batches.some(b => b.batchNumber === req.batchNumber && b.itemId === req.itemId);
       if (!batchExists && qtyOut > 0) {
-        return { success: false, error: `التشغيلة (${req.batchNumber}) غير موجودة لهذا الصنف ولا يمكن الصرف منها` };
+        const itemStock = db.batches
+          .filter(b => b.itemId === req.itemId && b.warehouseId === req.warehouseId && b.quantity > 0)
+          .reduce((s, b) => s + (b.quantity || 0), 0);
+        if (itemStock <= 0) {
+          return { success: false, error: `التشغيلة (${req.batchNumber}) غير موجودة لهذا الصنف ولا يوجد رصيد يمكن الصرف منه` };
+        }
+        batchNumberForIssue = undefined; // FIFO over the item's real batches
       }
     }
 
     // ---- FIFO planning (pure, pre-mutation) ----
-    const plan = this.planFifoConsumption(db, req.itemId, req.warehouseId, qtyOut, req.batchNumber);
+    const plan = this.planFifoConsumption(db, req.itemId, req.warehouseId, qtyOut, batchNumberForIssue);
     if (plan.shortfall > 0 && !req.allowNegative) {
       const currentStock = this.getItemBalance(req.itemId, req.warehouseId);
       return {

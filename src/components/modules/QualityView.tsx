@@ -27,13 +27,23 @@ export const QualityView: React.FC = () => {
 
   const items = db.items;
   const whMap = new Map(db.warehouses.map(w => [w.id, w.nameAr]));
+  // BUG-3 fix: the batch is picked from the REAL batches of the chosen item in
+  // the source warehouse instead of a hand-typed number that never matched any
+  // batch (which is why a rejected inspection could not be issued to scrap).
+  const availableBatches = db.batches.filter(
+    b => b.itemId === itemId && b.warehouseId === sourceWh && (b.quantity || 0) > 0
+  );
 
   const handleOpenAdd = () => {
     const firstItem = items.find(i => documentType === 'purchase_receipt' ? i.itemType !== 'finished_product' : i.itemType === 'finished_product') || items[0];
     if (firstItem) setItemId(firstItem.id);
-    setSourceWh(documentType === 'purchase_receipt' ? 'wh-raw' : 'wh-local');
+    const openWh = documentType === 'purchase_receipt' ? 'wh-raw' : 'wh-local';
+    setSourceWh(openWh);
     setDocumentNumber(`DOC-${Date.now().toString().slice(-4)}`);
-    setBatchNumber(`BATCH-${new Date().toLocaleDateString('en-CA').replace(/-/g, '')}-01`);
+    const firstBatch = db.batches.find(
+      b => b.itemId === (firstItem?.id || '') && b.warehouseId === openWh && (b.quantity || 0) > 0
+    );
+    setBatchNumber(firstBatch?.batchNumber || '');
     setReason('');
     setNotes('');
     setShowAddModal(true);
@@ -231,13 +241,41 @@ export const QualityView: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1">الصنف المراد فحصه</label>
                 <select
                   value={itemId}
-                  onChange={(e) => setItemId(e.target.value)}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setItemId(id);
+                    const firstBatch = db.batches.find(
+                      b => b.itemId === id && b.warehouseId === sourceWh && (b.quantity || 0) > 0
+                    );
+                    setBatchNumber(firstBatch?.batchNumber || '');
+                  }}
                   className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
                 >
                   {items.filter(i => documentType === 'purchase_receipt' ? i.itemType !== 'finished_product' : i.itemType === 'finished_product').map(i => (
                     <option key={i.id} value={i.id}>{i.nameAr} [{i.code}]</option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التشغيلة المفحوصة (من المخزن المختار)</label>
+                <select
+                  value={batchNumber}
+                  onChange={(e) => setBatchNumber(e.target.value)}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                >
+                  <option value="">— بدون تشغيلة (يُصرف FIFO من أقدم تشغيلة) —</option>
+                  {availableBatches.map(b => (
+                    <option key={b.id} value={b.batchNumber}>
+                      {b.batchNumber} — متاح {b.quantity} — تكلفة {b.unitCost}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {availableBatches.length === 0
+                    ? 'لا توجد تشغيلات بها رصيد لهذا الصنف في هذا المخزن — الفحص سيسجل محضرًا بدون حركة مخزنية.'
+                    : `تشغيلات متاحة: ${availableBatches.length} — الرصيد الإجمالي ${availableBatches.reduce((t, b) => t + (b.quantity || 0), 0)}`}
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
