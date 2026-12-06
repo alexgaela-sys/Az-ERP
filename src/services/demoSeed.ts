@@ -796,6 +796,32 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   });
   steps.push({ step: 'إيداع بنكي', ok: deposit.success, error: deposit.error });
 
+  // ------------------------------------------------ neutral internal ids
+  // Item ids still spell the material names ('item-raw-corn'), and anyone can
+  // read them in the browser's dev tools. Remap them to opaque numbers in one
+  // pass at the very end: every reference in the database is an exact id string,
+  // so a single walk keeps the whole demo consistent. Safe because the demo never
+  // runs applyMasterDataMigration (see db.ts), which is the only code that looks
+  // up the shipped catalog by id.
+  erpDb.mutate(d => {
+    const idMap = new Map<string, string>();
+    d.items.forEach((item, i) => idMap.set(item.id, `item-${String(i + 1).padStart(3, '0')}`));
+    const swap = (node: unknown): void => {
+      if (!node || typeof node !== 'object') return;
+      const record = node as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        const value = record[key];
+        if (typeof value === 'string') {
+          const mapped = idMap.get(value);
+          if (mapped) record[key] = mapped;
+        } else if (value && typeof value === 'object') {
+          swap(value);
+        }
+      }
+    };
+    swap(d);
+  });
+
   // ----------------------------------------------------------------- counts
   const snap = erpDb.getSnapshot();
   const counts: Record<string, number> = {
