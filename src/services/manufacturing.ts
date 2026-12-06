@@ -1121,8 +1121,15 @@ export class ManufacturingEngine {
     //   • material consumed-to-date − material consumed before this record
     //   • conversion not yet capitalised into this order's FG batches.
     const breakdown = this.calculateCostBreakdown(params.orderId);
-    const appliedConversion = breakdown.actualLaborCost + breakdown.actualElectricityCost + breakdown.actualGasCost
-      + breakdown.actualMaintenanceCost + breakdown.actualSupervisionCost;
+    // YZ-68 (بند 18): نفس قاعدة الإقفال — المحمّل على المخزون هو المعياري (ولو
+    // مفيش معياري لفئة معينة، الفعلي بتاعها)، عشان التشغيلة تستلم بالمعياري من
+    // أول يوم والفرق يفضل في حسابات الفروق.
+    const absorbStd = (standard: number, actual: number) => (standard > 0.005 ? standard : actual);
+    const appliedConversion = absorbStd(breakdown.standardLaborCost, breakdown.actualLaborCost)
+      + absorbStd(breakdown.standardElectricityCost, breakdown.actualElectricityCost)
+      + absorbStd(breakdown.standardGasCost, breakdown.actualGasCost)
+      + absorbStd(breakdown.standardMaintenanceCost, breakdown.actualMaintenanceCost)
+      + absorbStd(breakdown.standardSupervisionCost, breakdown.actualSupervisionCost);
     const totalUnits = goodQty + defectiveQty + scrapQty;
     const prevUnits = (order.producedQuantity || 0) + (order.defectiveQuantity || 0) + (order.scrapQuantity || 0);
     const consumedBefore = this.computeMaterialConsumption(db, order, prevUnits)
@@ -1414,7 +1421,9 @@ export class ManufacturingEngine {
     const appliedConversionCost =
       breakdown.actualLaborCost + breakdown.actualElectricityCost + breakdown.actualGasCost
       + breakdown.actualMaintenanceCost + breakdown.actualSupervisionCost;
-    if (breakdown.actualMaterialCost <= 0 && appliedConversionCost <= 0) {
+    if (breakdown.actualMaterialCost <= 0 && appliedConversionCost <= 0
+        && (breakdown.standardLaborCost + breakdown.standardElectricityCost + breakdown.standardGasCost
+            + breakdown.standardMaintenanceCost + breakdown.standardSupervisionCost) <= 0) {
       return {
         success: false,
         error:
@@ -1590,18 +1599,33 @@ export class ManufacturingEngine {
     const materialConsumedCost = breakdown.actualMaterialCost;
 
     // ============ FIX 6 — CONVERSION ABSORPTION (validated before any mutation) ============
-    // Each category is absorbed into FG FROM ITS OWN ACCOUNT: this clears
-    // exactly what `recordConversionCost` debited (5105…5109) and never credits
-    // an unrelated expense account, so category identity survives to the balance
-    // sheet and no expense account is pushed negative by the closure.
+    // Each category is absorbed into FG FROM ITS OWN ACCOUNT: this clears exactly
+    // the absorbed part of what `recordConversionCost` debited (5105…5109) and
+    // never credits an unrelated expense account, so category identity survives to
+    // the balance sheet.
+    //
+    // YZ-68 (بند 18): the absorbed amount is the STANDARD (المعدل المعياري ×
+    // الكمية), not the actual. Before this, the whole actual was credited into FG
+    // and the standard never reached the inventory at all, so an order whose
+    // payroll had not been loaded yet capitalised only its material — 1109 came
+    // out short by the wages and profit came out high by the same amount. Now:
+    //   FG  += standard conversion   → the inventory carries the standard cost;
+    //   5105…5109 keep actual − standard → the variance account moves by the
+    //   difference only, and it settles by itself when the payroll is loaded
+    //   later (even for an order that was already closed: nothing has to be
+    //   re-capitalised and no whole difference is thrown into expense).
+    // A category with no standard rate at all keeps the old behaviour and absorbs
+    // its actual — otherwise its cost would never reach inventory.
     const conversionCredits: Array<{ label: string; amount: number; accountId: string; code: string; nameAr: string }> = [];
-    const convDefs: Array<{ key: string; fallback: string; label: string; amount: number }> = [
-      { key: 'variance_direct_labor', fallback: 'acc-5105', label: 'أجور عمالة مباشرة', amount: breakdown.actualLaborCost },
-      { key: 'variance_electricity', fallback: 'acc-5106', label: 'كهرباء', amount: breakdown.actualElectricityCost },
-      { key: 'variance_gas', fallback: 'acc-5107', label: 'غاز', amount: breakdown.actualGasCost },
-      { key: 'variance_maintenance', fallback: 'acc-5108', label: 'صيانة', amount: breakdown.actualMaintenanceCost },
-      { key: 'variance_overhead', fallback: 'acc-5109', label: 'إشراف وتكاليف صناعية', amount: breakdown.actualSupervisionCost },
+    const absorb = (standard: number, actual: number) => (standard > 0.005 ? standard : actual);
+    const convDefs: Array<{ key: string; fallback: string; label: string; amount: number; standard: number; actual: number }> = [
+      { key: 'variance_direct_labor', fallback: 'acc-5105', label: 'أجور عمالة مباشرة', amount: absorb(breakdown.standardLaborCost, breakdown.actualLaborCost), standard: breakdown.standardLaborCost, actual: breakdown.actualLaborCost },
+      { key: 'variance_electricity', fallback: 'acc-5106', label: 'كهرباء', amount: absorb(breakdown.standardElectricityCost, breakdown.actualElectricityCost), standard: breakdown.standardElectricityCost, actual: breakdown.actualElectricityCost },
+      { key: 'variance_gas', fallback: 'acc-5107', label: 'غاز', amount: absorb(breakdown.standardGasCost, breakdown.actualGasCost), standard: breakdown.standardGasCost, actual: breakdown.actualGasCost },
+      { key: 'variance_maintenance', fallback: 'acc-5108', label: 'صيانة', amount: absorb(breakdown.standardMaintenanceCost, breakdown.actualMaintenanceCost), standard: breakdown.standardMaintenanceCost, actual: breakdown.actualMaintenanceCost },
+      { key: 'variance_overhead', fallback: 'acc-5109', label: 'إشراف وتكاليف صناعية', amount: absorb(breakdown.standardSupervisionCost, breakdown.actualSupervisionCost), standard: breakdown.standardSupervisionCost, actual: breakdown.actualSupervisionCost },
     ];
+    const absorbedConversionCost = convDefs.reduce((sum, d) => sum + (d.amount > 0 ? d.amount : 0), 0);
     for (const d of convDefs) {
       if (!(d.amount > 0)) continue;
       const accId = AccountingEngine.getMappedAccountId(d.key, d.fallback);
@@ -1621,7 +1645,8 @@ export class ManufacturingEngine {
     // of the cost is written off to the production variance instead of being
     // double-counted inside finished goods. With no QC failure the two are equal.
     const goodUnits = order.producedQuantity || 0;
-    const capitalizedActualCost = materialConsumedCost + appliedConversionCost;
+    // التكلفة المرسملة = مواد فعلية + تكاليف تحويلية معيارية (بند 18).
+    const capitalizedActualCost = materialConsumedCost + absorbedConversionCost;
     const fgCapitalizedCost = totalUnits > 0 ? capitalizedActualCost * (goodUnits / totalUnits) : capitalizedActualCost;
     const qcLossCost = capitalizedActualCost - fgCapitalizedCost;
     const actualUnitCost = totalUnits > 0 ? capitalizedActualCost / totalUnits : 0;
@@ -1729,7 +1754,13 @@ export class ManufacturingEngine {
 
     if (!postResult.success) {
       return { success: false, error: postResult.error };
-    }    erpDb.mutate(draft => {
+    }
+    // erpDb.mutate edits the live object in place, so the value the batches were
+    // already carrying must be read BEFORE the closure mutate — otherwise the
+    // residual below is computed against the value this same mutate just wrote
+    // and comes out zero, leaving GL 1109 ahead of the FG batch ledger.
+    const fgCapitalizedBeforeClose = order.fgCapitalizedCost || 0;
+    erpDb.mutate(draft => {
       const ord = draft.productionOrders.find(o => o.id === orderId);
       if (ord) {
         ord.status = 'completed';
@@ -1778,7 +1809,7 @@ export class ManufacturingEngine {
       // Staged output books its cost incrementally; any conversion recorded
       // after the last output (and rounding) is reconciled here, once, so the
       // batch ledger and GL 1109/1110 agree to the cent.
-      const fgResidual = fgCapitalizedCost - (order.fgCapitalizedCost || 0);
+      const fgResidual = fgCapitalizedCost - fgCapitalizedBeforeClose;
       if (Math.abs(fgResidual) > 0.005) {
         const fgBatches = draft.batches.filter(b =>
           b.itemId === order.productId
@@ -1811,7 +1842,8 @@ export class ManufacturingEngine {
         recordId: orderId,
         description: `إغلاق أمر إنتاج ${order.orderNumber} (${closeMode === 'partial' ? 'إغلاق جزئي' : 'إغلاق كامل'})`
           + `${closeReason ? ` — السبب: ${closeReason}` : ''}: كلفة المواد المستهلكة ${materialConsumedCost.toLocaleString('ar-EG')} ج.م`
-          + `، إرجاع ${materialReturnedCost.toLocaleString('ar-EG')} ج.م، تكاليف تحويل ${appliedConversionCost.toLocaleString('ar-EG')} ج.م`
+          + `، إرجاع ${materialReturnedCost.toLocaleString('ar-EG')} ج.م، تكاليف تحويل محمّلة ${absorbedConversionCost.toLocaleString('ar-EG')} ج.م`
+          + ` (فعلي ${appliedConversionCost.toLocaleString('ar-EG')} ج.م — الفرق في حسابات الفروق)`
           + `، رأسمالة المنتج التام ${fgCapitalizedCost.toLocaleString('ar-EG')} ج.م`,
       });
     });
