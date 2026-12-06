@@ -442,6 +442,13 @@ export class WorkflowService {
   }
 
   public static createSalesInvoice(params: {
+    /**
+     * YZ-55 (تقرير الاختبار 2026-12-06): البيع بأقل من التكلفة الفعلية مرفوض
+     * افتراضيًا. التجاوز يحتاج صلاحية «اعتماد» على المبيعات + سببًا مكتوبًا
+     * يتسجل في سجل التدقيق (نفس نمط السحب على المكشوف).
+     */
+    allowBelowCost?: boolean;
+    belowCostReason?: string;
     customerId: string;
     channel: 'retail' | 'wholesale' | 'export';
     warehouseId: string;
@@ -671,6 +678,54 @@ export class WorkflowService {
             `يجب إدخال تكلفة الصنف في بطاقة الصنف أو استلامه من مورد بسعر فعلي قبل الترحيل المحاسبي.`,
         };
       }
+    }
+
+    // YZ-55 (تقرير الاختبار 2026-12-06): كان ممكن تبيع الصنف بأقل من تكلفته
+    // الفعلية (أو بسعر صفر) من غير أي اعتراض — كل فاتورة كده بتسجل خسارة
+    // مدفونة في تكلفة المبيعات من غير ما حد ياخد باله. بقى السلوك: رفض افتراضي
+    // برسالة تقول سعر البيع والتكلفة، والتجاوز يحتاج صلاحية اعتماد + سبب مكتوب.
+    const belowCostFx = params.currency === 'USD' ? (Number(params.exchangeRate) || 1) : 1;
+    const belowCostLines: Array<{ itemName: string; priceEgp: number; costEgp: number }> = [];
+    params.lines.forEach((l, idx) => {
+      const c = lineCosts.get(idx);
+      if (!c || !Number.isFinite(c.unitCost)) return;
+      const grossPrice = Number(l.unitPrice) || 0;
+      // A zero-priced line is the documented BONUS line (its quantity is capped by
+      // maxFreeQtyPercent); it is not a below-cost sale and must not be blocked here.
+      if (grossPrice <= 0) return;
+      const netPriceEgp = grossPrice * (1 - ((l.discount || 0) / 100)) * belowCostFx;
+      if (netPriceEgp + 0.01 < c.unitCost) {
+        belowCostLines.push({
+          itemName: itemsMap.get(l.itemId)?.nameAr || l.itemId,
+          priceEgp: netPriceEgp,
+          costEgp: c.unitCost,
+        });
+      }
+    });
+    let belowCostApprovedBy: string | undefined;
+    if (belowCostLines.length > 0) {
+      const first = belowCostLines[0];
+      const more = belowCostLines.length > 1 ? ` (و${belowCostLines.length - 1} سطر تاني بنفس الحالة)` : '';
+      if (!params.allowBelowCost) {
+        return {
+          success: false,
+          error:
+            `البيع بأقل من التكلفة مرفوض: ${first.itemName} صافي سعره ${first.priceEgp.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م `
+            + `وتكلفته الفعلية ${first.costEgp.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م${more}. `
+            + 'لو البيع ده مقصود (تصفية/عرض خاص) فعّل «بيع بأقل من التكلفة» بسبب مكتوب لو ليك صلاحية الاعتماد على المبيعات.',
+        };
+      }
+      const overGuard = AuthorizationService.enforce('sales', 'approve', {
+        userId: params.userId, userName: params.userName, isTest: params.isTest,
+      });
+      if (!overGuard.allowed) {
+        return { success: false, error: `البيع بأقل من التكلفة يحتاج صلاحية «اعتماد» على المبيعات — ${overGuard.error || ''}`.trim() };
+      }
+      const reason = (params.belowCostReason || '').trim();
+      if (!reason) {
+        return { success: false, error: 'البيع بأقل من التكلفة يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+      }
+      belowCostApprovedBy = overGuard.userName || params.userName || 'غير معروف';
     }
 
     params.lines.forEach((l, idx) => {
@@ -1026,7 +1081,11 @@ export class WorkflowService {
         module: 'المبيعات',
         action: 'create',
         recordId: invoiceId,
-        description: `إنشاء وترحيل فاتورة مبيعات ${invoiceNumber} بمبلغ ${totalAmount.toLocaleString('ar-EG')} ${params.currency} للعميل ${customer.name}`,
+        description: `إنشاء وترحيل فاتورة مبيعات ${invoiceNumber} بمبلغ ${totalAmount.toLocaleString('ar-EG')} ${params.currency} للعميل ${customer.name}`
+          + (belowCostApprovedBy
+            ? ` — بيع بأقل من التكلفة معتمد من ${belowCostApprovedBy}، السبب: ${(params.belowCostReason || '').trim()}`
+              + ` (${belowCostLines.map(b => `${b.itemName}: سعر ${b.priceEgp.toFixed(2)} مقابل تكلفة ${b.costEgp.toFixed(2)}`).join(' | ')})`
+            : ''),
       });
     });
 

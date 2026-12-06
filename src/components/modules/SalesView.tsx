@@ -80,6 +80,10 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   }>>([]);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // YZ-55: البيع بأقل من التكلفة — لو الخدمة رفضت، بنعرض خانة سبب + تأكيد
+  // (بصلاحية اعتماد على المبيعات) بدل ما نقفل الباب على تصفية مشروعة.
+  const [belowCostOpen, setBelowCostOpen] = useState(false);
+  const [belowCostReason, setBelowCostReason] = useState('');
   const [creditAlert, setCreditAlert] = useState<string | null>(null);
 
   const customers = db.customers.filter(c => c.active);
@@ -307,7 +311,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     setShowCreateModal(true);
   };
 
-  const handleSaveInvoice = () => {
+  const handleSaveInvoice = (override?: { allowBelowCost: boolean; reason: string }) => {
     setFormError(null);
     setCreditAlert(null);
 
@@ -389,14 +393,19 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
 
     const res = WorkflowService.createSalesInvoice({
       ...payload,
+      allowBelowCost: override?.allowBelowCost,
+      belowCostReason: override?.reason,
       userId: 'usr-admin',
       userName: 'مدير المبيعات',
     });
 
     if (!res.success) {
       setFormError(res.error || 'حدث خطأ أثناء حفظ الفاتورة');
+      if ((res.error || '').includes('البيع بأقل من التكلفة مرفوض')) setBelowCostOpen(true);
       return;
     }
+    setBelowCostOpen(false);
+    setBelowCostReason('');
 
     if (res.creditWarning) {
       alert(res.creditWarning);
@@ -676,6 +685,33 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                   <span>{formError}</span>
+                </div>
+              )}
+
+              {/* YZ-55: تجاوز موثق للبيع بأقل من التكلفة */}
+              {belowCostOpen && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    البيع بأقل من التكلفة يحتاج سببًا مكتوبًا + صلاحية اعتماد على المبيعات. السبب هيتسجل في سجل التدقيق.
+                  </p>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-bold text-amber-900 mb-1">سبب البيع بأقل من التكلفة</label>
+                      <input
+                        value={belowCostReason}
+                        onChange={(e) => setBelowCostReason(e.target.value)}
+                        placeholder="مثال: تصفية مخزون راكد بموافقة المدير"
+                        className="w-full p-2 rounded-xl bg-white border border-amber-300 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveInvoice({ allowBelowCost: true, reason: belowCostReason })}
+                      className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs"
+                    >
+                      تأكيد البيع بأقل من التكلفة
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1042,7 +1078,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                 إلغاء
               </button>
               <button
-                onClick={handleSaveInvoice}
+                onClick={() => handleSaveInvoice()}
                 className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow-md"
               >
                 {editingInvoiceId ? 'حفظ التعديل (عكس الأصل + إصدار مصححة)' : 'حفظ وترحيل الفاتورة بالدفاتر'}
