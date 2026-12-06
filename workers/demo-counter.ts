@@ -1,9 +1,9 @@
 // Cloudflare Worker in front of the demo: serves the built SPA and counts visits.
 //
-// Storage is D1 (SQLite on the same free Cloudflare account): atomic upserts
-// instead of KV's read-modify-write, and SQL grouping for the day/source tables.
-// A row is (day, kind, source, hits) — aggregate counters only, so there is
-// nothing personal to store: no cookie, no IP, no user agent, no visitor id.
+// Storage is Workers KV on the same free Cloudflare account: one key per
+// day/kind/source holding a plain number (`d:2026-12-06:open:facebook`). Only
+// aggregate counters are stored — no cookie, no IP, no user agent, no visitor id
+// — so there is nothing personal in the store to leak.
 //
 // Routes:
 //   POST /demo/api/hit    { kind: 'open'|'start', source } -> 204
@@ -15,7 +15,11 @@
 
 interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
-  DEMO_COUNTER: any;
+  DEMO_KV: {
+    get: (key: string) => Promise<string | null>;
+    put: (key: string, value: string) => Promise<void>;
+    list: (opts: { prefix: string }) => Promise<{ keys: Array<{ name: string }> }>;
+  };
   DEMO_STATS_KEY?: string;
 }
 
@@ -54,33 +58,31 @@ export default {
       const source = String(body.source || 'other');
       if (!KINDS.includes(kind)) return json({ error: 'bad kind' }, 400);
       const safeSource = SOURCES.includes(source) ? source : 'other';
-      await env.DEMO_COUNTER.prepare(
-        `INSERT INTO demo_events (day, kind, source, hits) VALUES (?, ?, ?, 1)
-         ON CONFLICT(day, kind, source) DO UPDATE SET hits = hits + 1`,
-      )
-        .bind(dayKey(new Date()), kind, safeSource)
-        .run();
+      const key = `d:${dayKey(new Date())}:${kind}:${safeSource}`;
+      // Read-modify-write: KV has no atomic increment. Demo traffic is a handful
+      // of visits a day, and a lost increment now and then changes nothing here.
+      const current = Number(await env.DEMO_KV.get(key)) || 0;
+      await env.DEMO_KV.put(key, String(current + 1));
       return new Response(null, { status: 204 });
     }
 
     if (url.pathname === '/demo/api/stats' && request.method === 'GET') {
       const key = url.searchParams.get('key') || request.headers.get('x-demo-key') || '';
       if (!env.DEMO_STATS_KEY || key !== env.DEMO_STATS_KEY) return json({ error: 'unauthorized' }, 401);
-      const { results } = await env.DEMO_COUNTER.prepare(
-        `SELECT day, kind, source, hits FROM demo_events ORDER BY day DESC`,
-      ).all();
-      const rows = (results || []) as Array<{ day: string; kind: string; source: string; hits: number }>;
+      const { keys } = await env.DEMO_KV.list({ prefix: 'd:' });
       const totals = { open: 0, start: 0 };
       const bySource = new Map<string, number>();
       const byDay = new Map<string, { open: number; start: number }>();
-      for (const row of rows) {
-        if (row.kind === 'open') totals.open += row.hits;
-        if (row.kind === 'start') totals.start += row.hits;
-        bySource.set(row.source, (bySource.get(row.source) || 0) + row.hits);
-        const day = byDay.get(row.day) || { open: 0, start: 0 };
-        if (row.kind === 'open') day.open += row.hits;
-        if (row.kind === 'start') day.start += row.hits;
-        byDay.set(row.day, day);
+      for (const entry of keys) {
+        const [, day, kind, source] = entry.name.split(':');
+        const hits = Number(await env.DEMO_KV.get(entry.name)) || 0;
+        if (kind === 'open') totals.open += hits;
+        if (kind === 'start') totals.start += hits;
+        bySource.set(source, (bySource.get(source) || 0) + hits);
+        const row = byDay.get(day) || { open: 0, start: 0 };
+        if (kind === 'open') row.open += hits;
+        if (kind === 'start') row.start += hits;
+        byDay.set(day, row);
       }
       return json({
         open: totals.open,
