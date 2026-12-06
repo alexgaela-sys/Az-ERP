@@ -1539,6 +1539,19 @@ export class ManufacturingEngine {
         if (remaining <= 1e-9) break;
         const take = Math.min(remaining, layer.quantity);
         if (take <= 0) continue;
+        // A batch whose ITEM no longer exists cannot be returned to: the movement
+        // engine only says "الصنف غير معرف", which hides the real cause (the item was
+        // deleted while stock and consumption rows still pointed at it) and sends
+        // support hunting in the wrong place. Name the actual problem here.
+        if (!db.items.some(i => i.id === p.row.materialItemId)) {
+          return {
+            success: false,
+            mode: closeMode,
+            error:
+              `تعذر إرجاع المادة إلى التشغيلة ${layer.batchNumber}: الصنف المرتبط بها محذوف من الأصناف (${p.row.materialItemId}). ` +
+              `راجع حركات المخزون أو أعد الصنف قبل إغلاق الأمر.`,
+          };
+        }
         const original = db.batches.find(
           b => b.itemId === p.row.materialItemId && b.warehouseId === p.row.warehouseId && b.batchNumber === layer.batchNumber
         );
