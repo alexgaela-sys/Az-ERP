@@ -337,8 +337,8 @@ export const UsersView: React.FC = () => {
                     {CLOUD_STORAGE_MODE ? (u.authUserId ? 'مفعّل' : 'بدون حساب') : u.password ? '•••••' : '—'}
                   </span>
                 </td>
-                <td className="p-3.5 font-bold text-indigo-700">
-                  <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
+                <td className="p-3.5 font-bold text-indigo-700 whitespace-nowrap">
+                  <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border whitespace-nowrap ${
                     u.role === 'Super Admin' 
                       ? 'bg-amber-50 text-amber-900 border-amber-300' 
                       : 'bg-indigo-50 text-indigo-800 border-indigo-200'

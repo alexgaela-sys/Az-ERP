@@ -40,7 +40,7 @@ export const ASSIGNABLE_ACTIONS: PermissionAction[] = ['view', 'create', 'edit',
 /** Arabic labels for the permission matrix UI. */
 export const MODULE_LABELS_AR: Record<ModuleKey, string> = {
   dashboard: 'لوحة المعلومات', items: 'الأصناف والمنتجات', inventory: 'المخازن والجرد',
-  manufacturing: 'الإنتاج والتصنيع', quality: 'الجودة', costing: 'الت costing والتكاليف',
+  manufacturing: 'الإنتاج والتصنيع', quality: 'الجودة', costing: 'التكاليف والتسعير',
   sales: 'المبيعات', purchasing: 'المشتريات', customers: 'العملاء', suppliers: 'الموردون',
   representatives: 'المناديب والعهد', export: 'التصدير', treasury: 'الخزينة',
   banks: 'البنوك', cheques: 'الشيكات', expenses: 'المصروفات', accounting: 'المحاسبة والدفاتر',

@@ -146,7 +146,7 @@ export const CostingView: React.FC = () => {
 
   const handleSaveRate = () => {
     // F15: guarded service write (AuthorizationService 'costing:create').
-    const guard = AuthorizationService.enforce('costing', 'create', { userId: 'usr-admin', userName: 'رئيس costing' });
+    const guard = AuthorizationService.enforce('costing', 'create', { userId: 'usr-admin', userName: 'مدير التكاليف' });
     if (!guard.allowed) {
       alert(guard.error || 'ليس لديك صلاحية إضافة معدل تكلفة معياري');
       return;
