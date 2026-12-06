@@ -3,6 +3,7 @@
 import { erpDb, generateErpId } from './db';
 import { InventoryMovementType, InventoryTransaction, Batch, Item, Warehouse } from '../types/erp';
 import { AuthorizationService } from './authorization';
+import { SettingsService } from './settings';
 
 export interface StockMovementRequest {
   itemId: string;
@@ -306,6 +307,52 @@ export class InventoryEngine {
   }
 
   /**
+   * YZ-58 — هل الصنف من نوع (فئة) محتاج فحص جودة معتمد قبل الخروج من المخزن؟
+   * الفئات قابلة للضبط من شاشة الجودة (الافتراضي: المنتج التام فقط).
+   */
+  public static requiresQualityInspection(item: Item | undefined): boolean {
+    if (!item) return false;
+    return SettingsService.getQcRequiredItemTypes().includes(item.itemType);
+  }
+
+  /**
+   * YZ-58 — منع خروج تشغيلة إنتاج لسه محتاجة فحص جودة.
+   *
+   * Uses the SAME FIFO plan the movement will consume, so the batches checked are
+   * exactly the batches that would leave the warehouse. A batch created by a
+   * production output starts as 'pending'; it becomes 'passed' / 'conditional'
+   * only through an approved inspection (QualityView). Batches with no QC state at
+   * all (legacy stock, and every category outside the setting) are never blocked.
+   */
+  public static pendingInspectionViolation(
+    itemId: string,
+    warehouseId: string,
+    quantity: number,
+    specificBatchNumber?: string,
+    date?: string,
+  ): string | undefined {
+    const db = erpDb.getSnapshot();
+    const item = db.items.find(i => i.id === itemId);
+    if (!this.requiresQualityInspection(item)) return undefined;
+    const businessDate = String(date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const plan = this.planFifoConsumption(db, itemId, warehouseId, Number(quantity) || 0, specificBatchNumber);
+    for (const c of plan.consumes) {
+      const b = db.batches.find(x => x.itemId === itemId && x.warehouseId === warehouseId && x.batchNumber === c.batchNumber);
+      if (!b) continue;
+      if (b.qualityStatus === 'pending' || b.qualityStatus === 'rejected') {
+        const days = Math.max(0, Math.floor(
+          (new Date(businessDate).getTime() - new Date(String(b.productionDate || businessDate)).getTime()) / 86400000,
+        ));
+        const state = b.qualityStatus === 'rejected' ? 'مرفوضة في الفحص' : 'لسه مستنية فحص جودة معتمد';
+        return `التشغيلة (${b.batchNumber}) من الصنف (${item?.nameAr || itemId}) ${state} — `
+          + `تاريخ الإنتاج ${String(b.productionDate || '—').slice(0, 10)} (منتظرة ${days} يوم)، `
+          + `والكمية المطلوبة ${c.quantity} منها. مش مسموح بخروجها بيع/تحويل/تصدير قبل اعتماد محضر فحص الجودة من شاشة الجودة → تبويب «مفتوح».`;
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * Compute default expiry date from the ITEM configuration (never a hardcoded 180 days).
    * Uses Item.expiryPeriodDays when the item tracks expiry; otherwise no expiry is set.
    */
@@ -493,6 +540,12 @@ export class InventoryEngine {
             quantity: qtyIn,
             unitCost: req.unitCost,
             isTest: req.isTest,
+            // YZ-58: finished-goods output from production starts AWAITING an
+            // approved inspection — it may not be sold, transferred or exported
+            // until QC records the inspection (QualityView -> «مفتوح»).
+            qualityStatus: req.movementType === 'production_output' && this.requiresQualityInspection(item)
+              ? 'pending'
+              : undefined,
           });
         }
       }
@@ -609,6 +662,10 @@ export class InventoryEngine {
     const expiredTransfer = this.expiredBatchViolation(itemId, sourceWarehouseId, qty, batchNumber, date);
     if (expiredTransfer) return { success: false, error: expiredTransfer };
 
+    // YZ-58: ولا تشغيلة إنتاج لسه محتاجة فحص جودة معتمد.
+    const pendingQc = this.pendingInspectionViolation(itemId, sourceWarehouseId, qty, batchNumber, date);
+    if (pendingQc) return { success: false, error: pendingQc };
+
     const available = this.getItemBalance(itemId, sourceWarehouseId);
     if (available < qty) {
       return { success: false, error: `الكمية المتاحة في المستودع المحول منه (${available}) غير كافية لتحويل (${qty})` };
@@ -685,6 +742,12 @@ export class InventoryEngine {
             quantity: layerQty,
             unitCost: layerCost,
             isTest,
+            // YZ-58: the destination batch inherits the QC state of the layer it
+            // came from, so an approved batch does not turn un-approved (or the
+            // other way round) just by changing warehouse.
+            qualityStatus: srcBatch?.qualityStatus,
+            qualityInspectionId: srcBatch?.qualityInspectionId,
+            qualityInspectedAt: srcBatch?.qualityInspectedAt,
           });
         }
       }

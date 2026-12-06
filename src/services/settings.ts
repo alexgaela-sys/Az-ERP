@@ -3,6 +3,7 @@
 // writes the schema directly.
 import { erpDb, generateErpId } from './db';
 import { AuthorizationService } from './authorization';
+import { ItemType } from '../types/erp';
 
 export class SettingsService {
   /** Days-before-expiry threshold for the "near expiry" bucket (default 10, always positive). */
@@ -218,5 +219,49 @@ export class SettingsService {
       });
     });
     return { success: true, value: points };
+  }
+
+  /**
+   * YZ-58 — which item types (categories) must pass an approved quality
+   * inspection before their production batch may leave the warehouse.
+   * Default ['finished_product']: raw materials and packaging are not gated.
+   */
+  public static getQcRequiredItemTypes(): ItemType[] {
+    const db = erpDb.getSnapshot();
+    const configured = db.settings?.qcRequiredItemTypes;
+    if (Array.isArray(configured)) return configured.filter(t => typeof t === 'string') as ItemType[];
+    return ['finished_product'];
+  }
+
+  public static setQcRequiredItemTypes(params: {
+    itemTypes: ItemType[];
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string; value?: ItemType[] } {
+    // Managers only: this decides what the QC gate covers, so it is the same
+    // permission that approves an inspection (quality:approve).
+    const guard = AuthorizationService.enforce('quality', 'approve', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+
+    const allowed: ItemType[] = ['finished_product', 'raw_material', 'packaging_material', 'damaged', 'scrap', 'recyclable'];
+    const wanted = Array.from(new Set((params.itemTypes || []).filter(t => allowed.includes(t))));
+    const previous = this.getQcRequiredItemTypes();
+    erpDb.mutate(draft => {
+      draft.settings = { ...(draft.settings || { expiryWarningDays: 10 }), qcRequiredItemTypes: wanted };
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId,
+        userName: guard.userName,
+        module: 'الجودة - الإعدادات',
+        action: 'edit',
+        recordId: 'settings.qcRequiredItemTypes',
+        description: `تعديل أنواع الأصناف التي تحتاج فحص جودة قبل الخروج من (${previous.join(', ') || 'لا شيء'}) إلى (${wanted.join(', ') || 'لا شيء'})`,
+      });
+    });
+    return { success: true, value: wanted };
   }
 }

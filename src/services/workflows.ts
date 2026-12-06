@@ -452,6 +452,12 @@ export class WorkflowService {
     /** YZ-57: تجاوز الحد الائتماني بقرار موثق (صلاحية اعتماد + سبب مكتوب). */
     allowOverCreditLimit?: boolean;
     overCreditReason?: string;
+    /**
+     * YZ-58: خروج تشغيلة إنتاج قبل اعتماد فحص الجودة مرفوض افتراضيًا.
+     * التجاوز يحتاج صلاحية «اعتماد» على الجودة + سببًا مكتوبًا في سجل التدقيق.
+     */
+    allowUninspectedBatch?: boolean;
+    uninspectedBatchReason?: string;
     customerId: string;
     channel: 'retail' | 'wholesale' | 'export';
     warehouseId: string;
@@ -740,6 +746,41 @@ export class WorkflowService {
       const lineBatch = l.batchId ? db.batches.find(b => b.id === l.batchId)?.batchNumber : undefined;
       const expired = InventoryEngine.expiredBatchViolation(l.itemId, stockSource === 'rep_custody' ? 'wh-local' : params.warehouseId, units, lineBatch, params.date);
       if (expired) return { success: false, error: expired };
+    }
+
+    // YZ-58: بوابـة الجودة — أي تشغيلة منتج تام لسه مستنية فحص جودة معتمد ممنوعة
+    // من الخروج بفاتورة بيع (محلي أو تصدير). التجاوز لمدير بصلاحية اعتماد الجودة
+    // + سبب مكتوب في سجل التدقيق.
+    let uninspectedApprovedBy: string | undefined;
+    let uninspectedBatchList = '';
+    for (const l of params.lines) {
+      const units = (Number(l.quantity) || 0) + (Number(l.freeQuantity) || 0);
+      if (units <= 0) continue;
+      if (itemsMap.get(l.itemId)?.itemType === 'service') continue;
+      const lineBatch = l.batchId ? db.batches.find(b => b.id === l.batchId)?.batchNumber : undefined;
+      const pendingQc = InventoryEngine.pendingInspectionViolation(
+        l.itemId, stockSource === 'rep_custody' ? 'wh-local' : params.warehouseId, units, lineBatch, params.date,
+      );
+      if (!pendingQc) continue;
+      if (!params.allowUninspectedBatch) {
+        return {
+          success: false,
+          error: `مرفوض من بوابة الجودة: ${pendingQc} `
+            + 'لو البضاعة لازم تخرج قبل الفحص، اعتمد التجاوز بسبب مكتوب لو ليك صلاحية الاعتماد على الجودة.',
+        };
+      }
+      const qcGuard = AuthorizationService.enforce('quality', 'approve', {
+        userId: params.userId, userName: params.userName, isTest: params.isTest,
+      });
+      if (!qcGuard.allowed) {
+        return { success: false, error: `خروج تشغيلة قبل اعتماد فحص الجودة يحتاج صلاحية «اعتماد» على الجودة — ${qcGuard.error || ''}`.trim() };
+      }
+      const qcReason = (params.uninspectedBatchReason || '').trim();
+      if (!qcReason) {
+        return { success: false, error: 'خروج تشغيلة قبل اعتماد فحص الجودة يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+      }
+      uninspectedApprovedBy = qcGuard.userName || params.userName || 'غير معروف';
+      uninspectedBatchList = uninspectedBatchList ? `${uninspectedBatchList} | ${pendingQc}` : pendingQc;
     }
 
     params.lines.forEach((l, idx) => {
@@ -1125,6 +1166,9 @@ export class WorkflowService {
             : '')
           + (creditApprovedBy
             ? ` — تجاوز الحد الائتماني معتمد من ${creditApprovedBy}، السبب: ${(params.overCreditReason || '').trim()}`
+            : '')
+          + (uninspectedApprovedBy
+            ? ` — خروج تشغيلة قبل اعتماد فحص الجودة معتمد من ${uninspectedApprovedBy}، السبب: ${(params.uninspectedBatchReason || '').trim()} (${uninspectedBatchList})`
             : ''),
       });
     });
@@ -5338,6 +5382,18 @@ export class WorkflowService {
 
     erpDb.mutate(draft => {
       draft.qualityInspections.push(insp);
+
+      // YZ-58: المحضر المعتمد هو اللي بيفتح التشغيلة (أو يقفلها) للحركة. حالة
+      // التشغيلة بتتحدث في كل المخازن اللي فيها نفس رقم التشغيلة، لأن التحويل بين
+      // المخازن بيعمل صف تشغيلة جديد بنفس الرقم.
+      const newStatus = params.result === 'passed' ? 'passed' : params.result === 'conditional' ? 'conditional' : 'rejected';
+      for (const b of draft.batches) {
+        if (b.itemId !== params.itemId || b.batchNumber !== params.batchNumber) continue;
+        b.qualityStatus = newStatus;
+        b.qualityInspectionId = inspId;
+        b.qualityInspectedAt = params.date;
+      }
+
       draft.auditLogs.push({
         id: generateErpId('aud'),
         timestamp: new Date().toISOString(),

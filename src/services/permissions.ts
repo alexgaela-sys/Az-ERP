@@ -82,7 +82,9 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
   'General Manager': {
     prices: VIEW_ONLY,
     dashboard: ALL_ACTIONS, items: VIEW_EXPORT, inventory: VIEW_EXPORT,
-    manufacturing: VIEW_EXPORT, quality: VIEW_EXPORT, costing: VIEW_EXPORT,
+    // YZ-58: quality:approve is the manager-only override that lets a production
+    // batch leave before an approved inspection, with a written reason.
+    manufacturing: VIEW_EXPORT, quality: [...VIEW_EXPORT, 'approve'], costing: VIEW_EXPORT,
     sales: VIEW_EXPORT, purchasing: VIEW_EXPORT, customers: VIEW_EXPORT,
     suppliers: VIEW_EXPORT, representatives: VIEW_EXPORT, export: VIEW_EXPORT,
     treasury: VIEW_EXPORT, banks: VIEW_EXPORT, cheques: VIEW_EXPORT, expenses: VIEW_EXPORT,
@@ -118,7 +120,7 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
   },
   'Warehouse Manager': {
     dashboard: VIEW_ONLY, items: [...NO_POST, 'approve'], inventory: ALL_ACTIONS,
-    manufacturing: NO_POST, quality: NO_POST, reports: VIEW_EXPORT,
+    manufacturing: NO_POST, quality: [...NO_POST, 'approve'], reports: VIEW_EXPORT,
     // YZ-52 (بند 18): قرار المستخدم — أمين المخزن يفتح مرتجع المشتريات. الصلاحية
     // 'approve' بس (اعتماد المرتجع وخروج البضاعة من المخزن)، مش 'create':
     // مش من شغله يعمل فاتورة شراء. بيع السكراب مفتوح من حراس الخدمة نفسها
@@ -147,7 +149,7 @@ const MATRIX: Record<RoleName, Partial<Record<ModuleKey, PermissionAction[]>>> =
   'Production Manager': {
     prices: VIEW_ONLY,
     dashboard: VIEW_ONLY, items: VIEW_EXPORT, inventory: NO_POST,
-    manufacturing: ALL_ACTIONS, quality: NO_POST, costing: VIEW_EXPORT, reports: VIEW_EXPORT,
+    manufacturing: ALL_ACTIONS, quality: [...NO_POST, 'approve'], costing: VIEW_EXPORT, reports: VIEW_EXPORT,
   },
   'Treasury Accountant': {
     prices: VIEW_ONLY,

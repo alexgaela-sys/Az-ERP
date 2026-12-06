@@ -1,17 +1,30 @@
 import React, { useState } from 'react';
 import { 
   ShieldCheck, Plus, CheckCircle2, XCircle, 
-  AlertTriangle, Filter, Search
+  AlertTriangle, Filter, Search, Clock, Settings2
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
+import { useDbVersion } from '../../hooks/useDbVersion';
 import { AuthService } from '../../services/auth';
+import { AuthorizationService } from '../../services/authorization';
 import { WorkflowService } from '../../services/workflows';
-import { QualityResult, QualityDestination } from '../../types/erp';
+import { SettingsService } from '../../services/settings';
+import { QualityResult, QualityDestination, ItemType, Batch } from '../../types/erp';
 
 export const QualityView: React.FC = () => {
   const db = erpDb.getSnapshot();
+  // erpDb.mutate edits the snapshot in place, so the screen must re-render on
+  // every write — otherwise a batch that was just inspected stays in «مفتوح».
+  useDbVersion();
   const [showAddModal, setShowAddModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  /** YZ-58 — «مفتوح» = تشغيلات مستنية فحص جودة (أو مرفوضة ولسه محتاجة تسوية). */
+  const [tab, setTab] = useState<'open' | 'records'>('open');
+  const [openItemFilter, setOpenItemFilter] = useState('');
+  const [openWhFilter, setOpenWhFilter] = useState('');
+  const [openMinDays, setOpenMinDays] = useState('');
+  const [showQcSettings, setShowQcSettings] = useState(false);
+  const [qcTypes, setQcTypes] = useState<ItemType[]>(() => SettingsService.getQcRequiredItemTypes());
 
   // Form State
   const [documentType, setDocumentType] = useState<'purchase_receipt' | 'production_output' | 'sales_return'>('production_output');
@@ -91,6 +104,94 @@ export const QualityView: React.FC = () => {
     setShowAddModal(false);
   };
 
+  /**
+   * YZ-58 — the QC gate's work list: every batch that is still awaiting an
+   * approved inspection ('pending') or was rejected and still sits in stock.
+   * Only the item categories in the QC setting are gated, so raw materials never
+   * show up here.
+   */
+  const qcRequiredTypes = SettingsService.getQcRequiredItemTypes();
+  const daysWaiting = (productionDate: string) => {
+    const start = new Date(String(productionDate || '').slice(0, 10)).getTime();
+    if (!Number.isFinite(start)) return 0;
+    return Math.max(0, Math.floor((Date.now() - start) / 86400000));
+  };
+  // A batch already routed to the damaged/scrap warehouse has been dealt with —
+  // it is not part of the QC work list any more (it can only leave through an
+  // inspection or a write-off).
+  const quarantineWarehouseIds = db.warehouses
+    .filter(w => w.type === 'damaged' || w.type === 'scrap')
+    .map(w => w.id);
+  const openBatches = db.batches
+    .filter(b => (b.quantity || 0) > 0)
+    .filter(b => !quarantineWarehouseIds.includes(b.warehouseId))
+    .filter(b => b.qualityStatus === 'pending' || b.qualityStatus === 'rejected')
+    .filter(b => {
+      const itm = items.find(i => i.id === b.itemId);
+      return itm ? qcRequiredTypes.includes(itm.itemType) : false;
+    })
+    .map(b => ({
+      batch: b as Batch,
+      itemNameAr: items.find(i => i.id === b.itemId)?.nameAr || b.itemId,
+      warehouseNameAr: whMap.get(b.warehouseId) || b.warehouseId,
+      days: daysWaiting(b.productionDate),
+    }))
+    .filter(r => (openItemFilter ? r.batch.itemId === openItemFilter : true))
+    .filter(r => (openWhFilter ? r.batch.warehouseId === openWhFilter : true))
+    .filter(r => (openMinDays.trim() ? r.days >= Number(openMinDays) : true))
+    .sort((a, b) => b.days - a.days);
+
+  const openTotalCount = db.batches
+    .filter(b => (b.quantity || 0) > 0 && !quarantineWarehouseIds.includes(b.warehouseId)
+      && (b.qualityStatus === 'pending' || b.qualityStatus === 'rejected'))
+    .filter(b => {
+      const itm = items.find(i => i.id === b.itemId);
+      return itm ? qcRequiredTypes.includes(itm.itemType) : false;
+    }).length;
+
+  /** Managers only: quality:approve governs both the QC setting and the override. */
+  const canApproveQc = AuthorizationService.enforce('quality', 'approve').allowed;
+
+  /** Open the inspection form pre-filled from a real awaiting batch. */
+  const handleOpenAddFor = (b: Batch) => {
+    setDocumentType('production_output');
+    setSourceWh(b.warehouseId);
+    setItemId(b.itemId);
+    setBatchNumber(b.batchNumber);
+    setInspectedQty(b.quantity);
+    // The reference document IS the production batch number, so the inspection
+    // stays traceable to the production order that created the stock.
+    setDocumentNumber(b.batchNumber);
+    setResult('passed');
+    setDestination('saleable');
+    setReason('');
+    setNotes('');
+    setShowAddModal(true);
+  };
+
+  const handleSaveQcSettings = () => {
+    const res = SettingsService.setQcRequiredItemTypes({
+      itemTypes: qcTypes,
+      userId: currentUser?.id,
+      userName: currentUser?.name || currentUser?.username,
+    });
+    if (!res.success) {
+      alert(res.error || 'تعذر حفظ إعداد فحص الجودة');
+      return;
+    }
+    setQcTypes(res.value || qcTypes);
+    alert('تم حفظ أنواع الأصناف التي تحتاج فحص جودة معتمد قبل الخروج من المخزن');
+  };
+
+  const itemTypeLabels: Array<{ type: ItemType; label: string }> = [
+    { type: 'finished_product', label: 'منتج تام' },
+    { type: 'raw_material', label: 'خامات' },
+    { type: 'packaging_material', label: 'مواد تعبئة' },
+    { type: 'recyclable', label: 'قابل لإعادة التدوير' },
+    { type: 'damaged', label: 'توالف ومعيب' },
+    { type: 'scrap', label: 'هالك / سكراب' },
+  ];
+
   const destinationNameMap: Record<QualityDestination, string> = {
     saleable: 'مستودع المنتج الصالح للبيع (WH-02)',
     raw_materials: 'مستودع الخامات ومواد التعبئة (WH-01)',
@@ -125,7 +226,168 @@ export const QualityView: React.FC = () => {
         </button>
       </div>
 
+      {/* YZ-58 — tabs: open QC work list / the inspection records */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => setTab('open')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+            tab === 'open' ? 'bg-slate-900 text-white shadow-md' : 'bg-white text-slate-700 border border-slate-200'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <Clock className="w-4 h-4" />
+            مفتوح — تشغيلات مستنية فحص
+            <span className={`px-2 py-0.5 rounded-full text-[10px] ${openTotalCount > 0 ? 'bg-rose-500 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+              {openTotalCount}
+            </span>
+          </span>
+        </button>
+        <button
+          onClick={() => setTab('records')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
+            tab === 'records' ? 'bg-slate-900 text-white shadow-md' : 'bg-white text-slate-700 border border-slate-200'
+          }`}
+        >
+          محاضر الفحص المسجلة
+        </button>
+        {canApproveQc && (
+          <button
+            onClick={() => setShowQcSettings(v => !v)}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-2"
+          >
+            <Settings2 className="w-4 h-4" />
+            إعداد الفحص الإلزامي
+          </button>
+        )}
+      </div>
+
+      {/* YZ-58 — which item categories the gate covers (managers only) */}
+      {canApproveQc && showQcSettings && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+          <div>
+            <h3 className="font-bold text-xs text-slate-800">أنواع الأصناف التي تحتاج فحص جودة معتمد قبل الخروج من المخزن</h3>
+            <p className="text-[11px] text-slate-500 mt-1">
+              أي تشغيلة إنتاج من الأنواع المختارة بتتولد «مفتوحة» وممنوعة من البيع/التحويل/التصدير لحد ما يتسجل محضر فحص معتمد.
+              الخامات ومواد التعبئة خارج البوابة افتراضيًا.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {itemTypeLabels.map(t => (
+              <label key={t.type} className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <input
+                  type="checkbox"
+                  checked={qcTypes.includes(t.type)}
+                  onChange={(e) => setQcTypes(prev => e.target.checked ? [...prev, t.type] : prev.filter(x => x !== t.type))}
+                />
+                {t.label}
+              </label>
+            ))}
+          </div>
+          <button
+            onClick={handleSaveQcSettings}
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs"
+          >
+            حفظ إعداد الفحص الإلزامي
+          </button>
+        </div>
+      )}
+
+      {/* YZ-58 — the «مفتوح» tab: batches awaiting an approved inspection */}
+      {tab === 'open' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
+            <h3 className="font-bold text-xs text-slate-800">تشغيلات إنتاج مفتوحة — مستنية اعتماد فحص الجودة</h3>
+            <span className="text-xs text-slate-500 font-semibold">
+              إجمالي المفتوح: <span className="font-bold text-slate-900">{openTotalCount}</span>
+              {' '}— المعروض: <span className="font-bold text-slate-900">{openBatches.length}</span>
+            </span>
+          </div>
+
+          <div className="p-3 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2 bg-white">
+            <select
+              value={openItemFilter}
+              onChange={(e) => setOpenItemFilter(e.target.value)}
+              className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+            >
+              <option value="">كل الأصناف</option>
+              {items.filter(i => qcRequiredTypes.includes(i.itemType)).map(i => (
+                <option key={i.id} value={i.id}>{i.nameAr} [{i.code}]</option>
+              ))}
+            </select>
+            <select
+              value={openWhFilter}
+              onChange={(e) => setOpenWhFilter(e.target.value)}
+              className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+            >
+              <option value="">كل المخازن</option>
+              {db.warehouses.map(w => (
+                <option key={w.id} value={w.id}>{w.nameAr}</option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min="0"
+              value={openMinDays}
+              onChange={(e) => setOpenMinDays(e.target.value)}
+              placeholder="مستنية فحص من كام يوم أو أكتر"
+              className="p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+            />
+          </div>
+
+          <table className="w-full text-right text-xs">
+            <thead className="bg-slate-100 text-slate-700 font-bold">
+              <tr>
+                <th className="p-3.5">الصنف</th>
+                <th className="p-3.5">رقم التشغيلة</th>
+                <th className="p-3.5">المخزن</th>
+                <th className="p-3.5 text-center">الكمية</th>
+                <th className="p-3.5 text-center">تاريخ الإنتاج</th>
+                <th className="p-3.5 text-center">أيام الانتظار</th>
+                <th className="p-3.5 text-center">الحالة</th>
+                <th className="p-3.5 text-center">إجراء</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {openBatches.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                    لا توجد تشغيلات مستنية فحص جودة — كل التشغيلات المعتمدة مفتوحة للبيع
+                  </td>
+                </tr>
+              ) : (
+                openBatches.map(r => (
+                  <tr key={r.batch.id} className="hover:bg-slate-50">
+                    <td className="p-3.5 font-bold text-slate-800">{r.itemNameAr}</td>
+                    <td className="p-3.5 font-mono text-slate-900">{r.batch.batchNumber}</td>
+                    <td className="p-3.5 text-slate-700">{r.warehouseNameAr}</td>
+                    <td className="p-3.5 text-center font-mono font-bold">{r.batch.quantity}</td>
+                    <td className="p-3.5 text-center font-mono text-slate-600">{String(r.batch.productionDate || '').slice(0, 10)}</td>
+                    <td className="p-3.5 text-center font-mono font-bold text-slate-900">{r.days}</td>
+                    <td className="p-3.5 text-center">
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        r.batch.qualityStatus === 'rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {r.batch.qualityStatus === 'rejected' ? 'مرفوضة — محتاجة توجيه/تسوية' : 'مستنية فحص'}
+                      </span>
+                    </td>
+                    <td className="p-3.5 text-center">
+                      <button
+                        onClick={() => handleOpenAddFor(r.batch)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]"
+                      >
+                        تسجيل فحص
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* Table */}
+      {tab === 'records' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
           <h3 className="font-bold text-xs text-slate-800">سجل محاضر فحص الجودة وتوجيهات المستودعات</h3>
@@ -184,6 +446,7 @@ export const QualityView: React.FC = () => {
           </tbody>
         </table>
       </div>
+      )}
 
       {/* Add Inspection Modal */}
       {showAddModal && (

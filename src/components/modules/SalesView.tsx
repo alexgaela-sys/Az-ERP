@@ -88,6 +88,9 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   const [creditOverrideOpen, setCreditOverrideOpen] = useState(false);
   const [overCreditReason, setOverCreditReason] = useState('');
   const [creditAlert, setCreditAlert] = useState<string | null>(null);
+  // YZ-58: تشغيلة إنتاج لسه محتاجة فحص جودة — رفض افتراضي + تجاوز موثق للمدير.
+  const [uninspectedOpen, setUninspectedOpen] = useState(false);
+  const [uninspectedReason, setUninspectedReason] = useState('');
 
   const customers = db.customers.filter(c => c.active);
   const finishedProducts = db.items.filter(i => (i.itemType === 'finished_product' || i.itemType === 'service') && i.active);
@@ -317,6 +320,7 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   const handleSaveInvoice = (override?: {
     allowBelowCost?: boolean; belowCostReason?: string;
     allowOverCreditLimit?: boolean; overCreditReason?: string;
+    allowUninspectedBatch?: boolean; uninspectedBatchReason?: string;
   }) => {
     setFormError(null);
     setCreditAlert(null);
@@ -403,6 +407,8 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
       belowCostReason: override?.belowCostReason,
       allowOverCreditLimit: override?.allowOverCreditLimit,
       overCreditReason: override?.overCreditReason,
+      allowUninspectedBatch: override?.allowUninspectedBatch,
+      uninspectedBatchReason: override?.uninspectedBatchReason,
       userId: 'usr-admin',
       userName: 'مدير المبيعات',
     });
@@ -411,12 +417,15 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
       setFormError(res.error || 'حدث خطأ أثناء حفظ الفاتورة');
       if ((res.error || '').includes('البيع بأقل من التكلفة مرفوض')) setBelowCostOpen(true);
       if ((res.error || '').includes('مرفوض ائتمانيًا')) setCreditOverrideOpen(true);
+      if ((res.error || '').includes('بوابة الجودة')) setUninspectedOpen(true);
       return;
     }
     setBelowCostOpen(false);
     setBelowCostReason('');
     setCreditOverrideOpen(false);
     setOverCreditReason('');
+    setUninspectedOpen(false);
+    setUninspectedReason('');
 
     if (res.creditWarning) {
       alert(res.creditWarning);
@@ -748,6 +757,33 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                       className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs"
                     >
                       تأكيد تجاوز الحد
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* YZ-58: تجاوز موثق لبوابة الجودة */}
+              {uninspectedOpen && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    التشغيلة دي لسه مستنية اعتماد فحص جودة. الخروج قبل الفحص يحتاج سببًا مكتوبًا + صلاحية اعتماد على الجودة. السبب هيتسجل في سجل التدقيق.
+                  </p>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-bold text-amber-900 mb-1">سبب الخروج قبل اعتماد الفحص</label>
+                      <input
+                        value={uninspectedReason}
+                        onChange={(e) => setUninspectedReason(e.target.value)}
+                        placeholder="مثال: عميل استراتيجي — موافقة مدير الجودة على الشحن قبل المحضر"
+                        className="w-full p-2 rounded-xl bg-white border border-amber-300 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveInvoice({ allowUninspectedBatch: true, uninspectedBatchReason: uninspectedReason })}
+                      className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs"
+                    >
+                      تأكيد الخروج قبل الفحص
                     </button>
                   </div>
                 </div>

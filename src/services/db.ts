@@ -183,6 +183,9 @@ export const DEFAULT_INVOICE_TEMPLATE: InvoiceTemplateSettings = {
 export const INITIAL_SETTINGS: AppSettings = {
   expiryWarningDays: 10,
   invoiceTemplate: { ...DEFAULT_INVOICE_TEMPLATE },
+  // YZ-58 — finished goods need an approved QC inspection before they can leave
+  // the warehouse. Raw materials and packaging stay outside the gate.
+  qcRequiredItemTypes: ['finished_product'],
 };
 
 // /demo keeps its database under its own key, so opening the demo link on a

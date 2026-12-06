@@ -187,6 +187,15 @@ export interface Item {
   isTest?: boolean;
 }
 
+/**
+ * YZ-58 (تقرير الاختبار 2026-12-06): حالة فحص الجودة للتشغيلة.
+ * 'pending' = تشغيلة إنتاج لسه محتاجة محضر فحص معتمد، ممنوع تخرج بيع/تحويل/تصدير.
+ * 'passed' / 'conditional' = معتمدة (المشروط يعني اعتماد بفرز).
+ * 'rejected' = مرفوضة — لازم تتوجه لمخزن التوالف/الهالك أو تتسوى.
+ * undefined = تشغيلة قديمة/خامة مش داخلة تحت إعداد الفحص (سلوك ما قبل الميزة).
+ */
+export type QualityStatus = 'pending' | 'passed' | 'rejected' | 'conditional';
+
 export interface Batch {
   id: string;
   batchNumber: string;
@@ -197,6 +206,10 @@ export interface Batch {
   quantity: number;
   unitCost: number; // EGP
   isTest?: boolean;
+  /** YZ-58 — QC state of this batch (see QualityStatus). */
+  qualityStatus?: QualityStatus;
+  qualityInspectionId?: string;
+  qualityInspectedAt?: string;
 }
 
 export interface BomHeader {
@@ -1162,6 +1175,10 @@ export interface AppSettings {
   /** Monthly-deviation report: the margin drop in POINTS vs the previous month
    *  that makes a month worth flagging. Default 5, adjustable, always positive. */
   salesMarginDropThresholdPoints?: number;
+  /** YZ-58 — which item types (categories) must pass an approved quality
+   *  inspection before their production batch may be sold, transferred or
+   *  exported. Default ['finished_product']; raw materials are outside it. */
+  qcRequiredItemTypes?: ItemType[];
 }
 
 /**
