@@ -84,6 +84,9 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
   // (بصلاحية اعتماد على المبيعات) بدل ما نقفل الباب على تصفية مشروعة.
   const [belowCostOpen, setBelowCostOpen] = useState(false);
   const [belowCostReason, setBelowCostReason] = useState('');
+  // YZ-57: نفس الفكرة للحد الائتماني — رفض افتراضي + تجاوز موثق.
+  const [creditOverrideOpen, setCreditOverrideOpen] = useState(false);
+  const [overCreditReason, setOverCreditReason] = useState('');
   const [creditAlert, setCreditAlert] = useState<string | null>(null);
 
   const customers = db.customers.filter(c => c.active);
@@ -311,7 +314,10 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     setShowCreateModal(true);
   };
 
-  const handleSaveInvoice = (override?: { allowBelowCost: boolean; reason: string }) => {
+  const handleSaveInvoice = (override?: {
+    allowBelowCost?: boolean; belowCostReason?: string;
+    allowOverCreditLimit?: boolean; overCreditReason?: string;
+  }) => {
     setFormError(null);
     setCreditAlert(null);
 
@@ -394,7 +400,9 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     const res = WorkflowService.createSalesInvoice({
       ...payload,
       allowBelowCost: override?.allowBelowCost,
-      belowCostReason: override?.reason,
+      belowCostReason: override?.belowCostReason,
+      allowOverCreditLimit: override?.allowOverCreditLimit,
+      overCreditReason: override?.overCreditReason,
       userId: 'usr-admin',
       userName: 'مدير المبيعات',
     });
@@ -402,10 +410,13 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
     if (!res.success) {
       setFormError(res.error || 'حدث خطأ أثناء حفظ الفاتورة');
       if ((res.error || '').includes('البيع بأقل من التكلفة مرفوض')) setBelowCostOpen(true);
+      if ((res.error || '').includes('مرفوض ائتمانيًا')) setCreditOverrideOpen(true);
       return;
     }
     setBelowCostOpen(false);
     setBelowCostReason('');
+    setCreditOverrideOpen(false);
+    setOverCreditReason('');
 
     if (res.creditWarning) {
       alert(res.creditWarning);
@@ -706,10 +717,37 @@ export const SalesView: React.FC<DrilldownProps> = ({ drilldown, onClearDrilldow
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleSaveInvoice({ allowBelowCost: true, reason: belowCostReason })}
+                      onClick={() => handleSaveInvoice({ allowBelowCost: true, belowCostReason })}
                       className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs"
                     >
                       تأكيد البيع بأقل من التكلفة
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* YZ-57: تجاوز موثق للحد الائتماني */}
+              {creditOverrideOpen && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+                  <p className="text-[11px] font-bold text-amber-900">
+                    تجاوز الحد الائتماني يحتاج سببًا مكتوبًا + صلاحية اعتماد على المبيعات. السبب هيتسجل في سجل التدقيق.
+                  </p>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-bold text-amber-900 mb-1">سبب تجاوز الحد الائتماني</label>
+                      <input
+                        value={overCreditReason}
+                        onChange={(e) => setOverCreditReason(e.target.value)}
+                        placeholder="مثال: عميل استراتيجي — موافقة المدير على تجاوز الحد"
+                        className="w-full p-2 rounded-xl bg-white border border-amber-300 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveInvoice({ allowOverCreditLimit: true, overCreditReason })}
+                      className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs"
+                    >
+                      تأكيد تجاوز الحد
                     </button>
                   </div>
                 </div>

@@ -449,6 +449,9 @@ export class WorkflowService {
      */
     allowBelowCost?: boolean;
     belowCostReason?: string;
+    /** YZ-57: تجاوز الحد الائتماني بقرار موثق (صلاحية اعتماد + سبب مكتوب). */
+    allowOverCreditLimit?: boolean;
+    overCreditReason?: string;
     customerId: string;
     channel: 'retail' | 'wholesale' | 'export';
     warehouseId: string;
@@ -765,12 +768,35 @@ export class WorkflowService {
     // EGP inventory value; the invoice exchange rate only converts REVENUE.
     const cogsTotalEGP = cogsTotal;
 
-    // Credit limit warning check (DO NOT BLOCK SALE)
+    // YZ-57 (تقرير الاختبار 2026-12-06): الحد الائتماني كان «تحذير» وبس، فأي
+    // مندوب يقدر يبيع لعميل وصل حدّه — والتحذير بيتقفل في صندوق alert. بقى
+    // السلوك: رفض افتراضي، والتجاوز يحتاج صلاحية اعتماد + سبب مكتوب في التدقيق.
     let creditWarning: string | undefined;
+    let creditApprovedBy: string | undefined;
     if (params.paymentMethod === 'credit' && customer.creditLimit > 0) {
       const newExpectedBalance = (customer.currentBalance || 0) + totalAmount;
       if (newExpectedBalance > customer.creditLimit) {
-        creditWarning = `تنبيه ائتماني: العميل تجاوز الحد الائتماني المسموح به (${customer.creditLimit.toLocaleString('ar-EG')} ج.م) وسيصبح رصيده (${newExpectedBalance.toLocaleString('ar-EG')} ج.م). تم السماح بالبيع وفق سياسة النظام.`;
+        const over = `الحد الائتماني للعميل ${customer.name} هو ${customer.creditLimit.toLocaleString('ar-EG')} ج.م `
+          + `ورصيده بعد الفاتورة هيبقى ${newExpectedBalance.toLocaleString('ar-EG')} ج.م (تجاوز ${(newExpectedBalance - customer.creditLimit).toLocaleString('ar-EG')} ج.م)`;
+        if (!params.allowOverCreditLimit) {
+          return {
+            success: false,
+            error: `مرفوض ائتمانيًا: ${over}. حصّل جزءًا من مديونيته أو ارفع الحد من بطاقة العميل، `
+              + 'أو اعتمد تجاوز الحد بسبب مكتوب لو ليك صلاحية الاعتماد على المبيعات.',
+          };
+        }
+        const creditGuard = AuthorizationService.enforce('sales', 'approve', {
+          userId: params.userId, userName: params.userName, isTest: params.isTest,
+        });
+        if (!creditGuard.allowed) {
+          return { success: false, error: `تجاوز الحد الائتماني يحتاج صلاحية «اعتماد» على المبيعات — ${creditGuard.error || ''}`.trim() };
+        }
+        const creditReason = (params.overCreditReason || '').trim();
+        if (!creditReason) {
+          return { success: false, error: 'تجاوز الحد الائتماني يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+        }
+        creditApprovedBy = creditGuard.userName || params.userName || 'غير معروف';
+        creditWarning = `تنبيه ائتماني: ${over} — تم الاعتماد من ${creditApprovedBy}، السبب: ${creditReason}`;
       }
     }
 
@@ -1096,6 +1122,9 @@ export class WorkflowService {
           + (belowCostApprovedBy
             ? ` — بيع بأقل من التكلفة معتمد من ${belowCostApprovedBy}، السبب: ${(params.belowCostReason || '').trim()}`
               + ` (${belowCostLines.map(b => `${b.itemName}: سعر ${b.priceEgp.toFixed(2)} مقابل تكلفة ${b.costEgp.toFixed(2)}`).join(' | ')})`
+            : '')
+          + (creditApprovedBy
+            ? ` — تجاوز الحد الائتماني معتمد من ${creditApprovedBy}، السبب: ${(params.overCreditReason || '').trim()}`
             : ''),
       });
     });
