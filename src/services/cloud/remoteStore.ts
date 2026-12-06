@@ -46,7 +46,8 @@ export interface ConflictInfo {
 export type ApplyResult =
   | { status: 'ok'; head: number; versions: Array<{ collection: string; id: string; version: number }> }
   | { status: 'conflict'; conflicts: ConflictInfo[] }
-  | { status: 'forbidden' }
+  /** refused by the server; messageAr is the ready Arabic sentence to show */
+  | { status: 'forbidden'; reason?: string; messageAr?: string }
   | { status: 'invalid'; reason?: string };
 
 export type ChangesResult =
