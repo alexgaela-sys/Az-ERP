@@ -1896,6 +1896,22 @@ export function applyUomMigration(db: ERPDatabaseSchema): ERPDatabaseSchema {
  * complete, migrated database. Pure: it never touches storage. This is the exact
  * normalisation the app has always applied when it loads its saved data.
  */
+/**
+ * YZ-62 fix — the generic part of the chart, applied to ANY database that came
+ * from outside this browser: the cloud company records, the offline cache, or a
+ * restored backup. Those paths replace the database record-by-record and used
+ * to skip the additive chart migrations entirely, so a live company never got
+ * the newer generic accounts (1115/1116/1117/1118, withholding 1114, the full
+ * chart's depreciation/provision accounts). Idempotent and additive: it only
+ * ever ADDS a missing account, never touches an existing one or a balance.
+ */
+export function applyGenericChartAccounts(db: ERPDatabaseSchema): ERPDatabaseSchema {
+  return applyFullChartMigration(
+    applyEmployeeCipLoanAccountsMigration(applyWithholdingAccountMigration(db)),
+    { includeBusinessSpecific: false }
+  );
+}
+
 export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
   
   // Clean and prepare users: ensure a single 'admin' account always exists,
@@ -2304,6 +2320,26 @@ class ERPDatabaseService {
   public restore(newData: ERPDatabaseSchema) {
     this.db = newData;
     this.notify();
+  }
+
+  /**
+   * YZ-62 fix — make sure the company's chart has the generic accounts this
+   * build needs, whatever path the data arrived by (cloud, offline cache,
+   * backup restore). Returns how many accounts were added; a no-op when the
+   * chart is already complete. Additive only: no existing account, mapping or
+   * balance is ever changed, and the added rows save to the cloud like any
+   * other chart edit.
+   */
+  public ensureGenericChartAccounts(): { added: string[] } {
+    const before = new Set((this.db.accounts || []).map(a => a.id));
+    const after = applyGenericChartAccounts(this.db);
+    const added = (after.accounts || []).filter(a => !before.has(a.id));
+    if (added.length === 0) return { added: [] };
+    this.mutate(draft => {
+      const existing = new Set((draft.accounts || []).map(a => a.id));
+      for (const acc of added) if (!existing.has(acc.id)) draft.accounts.push(acc);
+    });
+    return { added: added.map(a => a.code) };
   }
 
   /** Fix 6 (speed-fix list): cloud build only. Reads the IndexedDB offline

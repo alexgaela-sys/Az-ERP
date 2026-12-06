@@ -307,6 +307,17 @@ export const CloudGate: React.FC<{ children: React.ReactNode }> = ({ children })
     const isDbAdmin = serverRole === 'admin';
     // YZ-SEC (006): the role the SERVER reports governs the app from here on.
     const who = { email: session?.email ?? '', authUserId: session?.userId ?? '', isDbAdmin, serverRole };
+    // YZ-62 fix: the company records arrive from the cloud one by one, so the
+    // additive chart migrations never ran on them. Give the loaded chart the
+    // generic accounts this build needs (additive only) before the app renders.
+    try {
+      const chart = erpDb.ensureGenericChartAccounts();
+      if (chart.added.length > 0) {
+        console.info(`[chart] added missing generic accounts: ${chart.added.join(', ')}`);
+      }
+    } catch (e) {
+      console.error('Could not apply the generic chart accounts:', e);
+    }
     const res = resolveCloudIdentity(erpDb.getSnapshot().users, who);
     if (res.ok) {
       AuthService.startCloudSession(res.user);
