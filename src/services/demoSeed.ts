@@ -199,6 +199,71 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   });
   steps.push({ step: 'بيانات الشركة والمخازن', ok: true });
 
+  // ------------------------------------------------------------- team
+  // A real company's user list, so the users/permissions screen shows a
+  // working matrix instead of an empty grid. Two of them carry explicit
+  // per-module overrides (the "explicit" badge in the matrix); the cashier
+  // stays on his role's matrix.
+  const demoUsers: Array<{
+    username: string;
+    name: string;
+    role: 'Accountant' | 'Warehouse Employee' | 'Treasury Accountant';
+    permissions?: Record<string, string[]>;
+  }> = [
+    {
+      username: 'mona',
+      name: 'منى عبد الرحمن',
+      role: 'Accountant',
+      permissions: {
+        accounting: ['view', 'create', 'edit', 'post'],
+        reports: ['view'],
+        customers: ['view', 'create'],
+        suppliers: ['view', 'create'],
+        expenses: ['view', 'create', 'post'],
+      },
+    },
+    {
+      username: 'mahmoud',
+      name: 'محمود سيد',
+      role: 'Warehouse Employee',
+      permissions: {
+        items: ['view'],
+        inventory: ['view', 'create', 'edit'],
+        manufacturing: ['view'],
+        quality: ['view'],
+      },
+    },
+    {
+      username: 'karim',
+      name: 'كريم فؤاد',
+      role: 'Treasury Accountant',
+    },
+  ];
+
+  for (const u of demoUsers) {
+    const res = MasterDataService.createUser({
+      username: u.username,
+      password: 'demo-2026',
+      name: u.name,
+      email: `${u.username}@nile-foods.example`,
+      role: u.role,
+      ...ACTOR,
+    });
+    if (!res.success || !res.user) {
+      steps.push({ step: `مستخدم ${u.name}`, ok: false, error: res.error });
+      continue;
+    }
+    steps.push({ step: `مستخدم ${u.name}`, ok: true });
+    if (u.permissions) {
+      const perms = MasterDataService.updateUserPermissions({
+        userId: res.user.id,
+        permissions: u.permissions,
+        options: { userId: ACTOR.userId, userName: ACTOR.userName },
+      });
+      steps.push({ step: `صلاحيات ${u.name}`, ok: perms.success, error: perms.error });
+    }
+  }
+
   // ------------------------------------------------------------- capital
   // Paid-in capital, so the factory starts with money in the bank instead of
   // an overdraft from its first purchase.
@@ -662,6 +727,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     'قيود يومية': snap.journalEntries.length,
     'حركات مخزون': snap.inventoryTransactions.length,
     'دفعات (باتشات)': snap.batches.length,
+    'مستخدمون': snap.users.length,
   };
 
   return { steps, counts, failed: steps.filter(s => !s.ok).length };
