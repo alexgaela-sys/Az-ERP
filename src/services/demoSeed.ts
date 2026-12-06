@@ -41,6 +41,17 @@ function daysAhead(now: Date, days: number): string {
   return daysAgo(now, -days);
 }
 
+/**
+ * Day inside the CURRENT calendar month, `back` days before today but never
+ * before the 1st. The dashboard defaults to the current month, so every demo
+ * sale and expense is dated inside it: otherwise a month of costs meets three
+ * stray invoices from the last few days and the demo opens on a loss.
+ */
+function inCurrentMonth(now: Date, back: number): string {
+  const day = Math.max(1, now.getDate() - Math.max(0, back));
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /** Arabic-Indic digits, so the neutral demo labels read as Arabic. */
 const AR_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
 function arNum(n: number): string {
@@ -625,7 +636,15 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     { customer: 'C-2001', channel: 'wholesale', days: 2, method: 'credit', lines: [{ itemId: 'item-fp-s3', qty: 1400 }, { itemId: 'item-fp-d3', qty: 600 }] },
   ];
 
-  for (const s of salesPlan) {
+  // Spread the invoices across the days already elapsed this month (oldest
+  // first), so the month reads like normal trading rather than one big day.
+  const elapsedDays = Math.max(0, now.getDate() - 1);
+  const saleDates = salesPlan.map((_, i) =>
+    inCurrentMonth(now, Math.round(((salesPlan.length - 1 - i) * elapsedDays) / Math.max(1, salesPlan.length - 1))),
+  );
+
+  for (let si = 0; si < salesPlan.length; si += 1) {
+    const s = salesPlan[si];
     const customerId = cus(s.customer);
     if (!customerId) {
       steps.push({ step: `فاتورة بيع ${s.customer}`, ok: false, error: 'العميل غير موجود' });
@@ -661,7 +680,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
       paymentMethod: s.method,
       currency: s.channel === 'export' ? 'USD' : 'EGP',
       exchangeRate: s.channel === 'export' ? USD_RATE : 1,
-      date: daysAgo(now, s.days),
+      date: saleDates[si],
       lines: lines.map(l => ({
         itemId: l.itemId,
         quantity: l.qty,
@@ -712,6 +731,29 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     steps.push({ step: `تحصيل من ${customer.name}`, ok: res.success, error: res.error });
   }
 
+  // One large distributor settles a good part of his balance. With a flat 60%
+  // collection he alone carries half the book, which reads as a concentration
+  // problem on the analyst card of a demo nobody has traded with yet.
+  const topDebtor = erpDb
+    .getSnapshot()
+    .customers.filter(c => c.currency !== 'USD')
+    .sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0))[0];
+  if (topDebtor && (topDebtor.currentBalance || 0) > 150000) {
+    const amount = Math.round((topDebtor.currentBalance || 0) * 0.45);
+    const res = WorkflowService.recordCustomerPayment({
+      customerId: topDebtor.id,
+      amount,
+      currency: 'EGP',
+      exchangeRate: 1,
+      paymentMethod: 'bank',
+      bankAccountId: 'bank-1',
+      date: inCurrentMonth(now, 2),
+      reference: `RCV-${topDebtor.code}-BIG`,
+      ...ACTOR,
+    });
+    steps.push({ step: `تحصيل دفعة كبيرة من ${topDebtor.name}`, ok: res.success, error: res.error });
+  }
+
   // ------------------------------------------------------- supplier payments
   for (const supplier of erpDb.getSnapshot().suppliers) {
     const balance = supplier.currentBalance || 0;
@@ -742,7 +784,7 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
   ];
   for (const e of expensePlan) {
     const res = WorkflowService.recordExpense({
-      date: daysAgo(now, e.days),
+      date: inCurrentMonth(now, Math.round((e.days / 30) * elapsedDays)),
       glAccountId: e.gl,
       costCenterId: e.cc,
       amount: e.amount,
@@ -795,6 +837,26 @@ export function seedDemoDatabase(now: Date = new Date()): DemoSeedReport {
     ...ACTOR,
   });
   steps.push({ step: 'إيداع بنكي', ok: deposit.success, error: deposit.error });
+
+  // ------------------------------------------------------ official FX rates
+  // The Smart Analyst flags every USD document whose date has no officially
+  // published rate ("مفيش سعر رسمي مسجّل"). A demo that opens on four of those
+  // looks broken, so publish one rate per day for the last 90 days at the same
+  // 48.5 the company uses: every demo document then reconciles against an
+  // official rate on its own date.
+  erpDb.mutate(d => {
+    const rates: any[] = [];
+    for (let back = 90; back >= 0; back -= 1) {
+      rates.push({
+        id: `fx-${daysAgo(now, back)}`,
+        date: daysAgo(now, back),
+        rate: USD_RATE,
+        source: 'manual',
+        fetchedAt: new Date(now.getTime() - back * 86400000).toISOString(),
+      });
+    }
+    d.fxRates = rates;
+  });
 
   // ------------------------------------------------ neutral internal ids
   // Item ids still spell the material names ('item-raw-corn'), and anyone can

@@ -491,7 +491,13 @@ export function checkJournalEntries(db: ERPDatabaseSchema): AnalystCheckResult[]
   });
 
   // e) subledger_mismatch — customers subledger vs A/R control accounts (1105 local + 1106 export)
-  const customerSubledgerTotal = db.customers.filter(c => !c.isTest).reduce((s, c) => s + (c.currentBalance || 0), 0);
+  // Export customers carry their balance in USD, so the subledger has to be
+  // converted to EGP before it is compared with the 1105/1106 control accounts
+  // (which are posted in EGP) — otherwise every export balance reads as drift.
+  const subledgerRate = db.company?.currentUsdExchangeRate || 1;
+  const customerSubledgerTotal = db.customers
+    .filter(c => !c.isTest)
+    .reduce((s, c) => s + (c.currentBalance || 0) * (c.currency === 'USD' ? subledgerRate : 1), 0);
   const arControlTotal = db.accounts
     .filter(a => a.code === '1105' || a.code === '1106')
     .reduce((s, a) => s + (a.currentBalance || 0), 0);
