@@ -17,6 +17,7 @@ import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
 import { FxRateCheckService } from '../../services/fxRateCheck';
+import { VoucherApprovalQueue } from '../VoucherApprovalQueue';
 
 export const CustomersView: React.FC = () => {
   const db = erpDb.getSnapshot();
@@ -316,6 +317,13 @@ export const CustomersView: React.FC = () => {
       alert(res.error || 'خطأ في تسجيل التحصيل');
       return;
     }
+    // YZ-59: فصل المهام — السند اتحفظ معلّق ومفيش قيد ولا تأثير على رصيد العميل.
+    if (res.pendingApproval) {
+      alert('السند اتحفظ معلّق للاعتماد (فصل المهام): اللي بيعمل السند مش هو اللي يعتمده. '
+        + 'هيظهر في «سندات معلّقة للاعتماد» فوق، وبعد اعتماده من مستخدم تاني بيتشرح ويتأثر بيه رصيد العميل.');
+      setShowPaymentModal(null);
+      return;
+    }
     if (res.noOpenInvoiceWarning) {
       alert(res.noOpenInvoiceWarning);
     }
@@ -455,6 +463,9 @@ export const CustomersView: React.FC = () => {
 
   return (
     <div className="space-y-6 text-right">
+      {/* YZ-59 — سندات معلّقة للاعتماد */}
+      <VoucherApprovalQueue module="customers" />
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>

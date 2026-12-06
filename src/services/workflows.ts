@@ -7,8 +7,10 @@ import {
   Payment, Cheque, ChequeStatus, QualityInspection, InventoryCount, InventoryCountLine, 
   ExportShipment, Expense, Customer, Supplier, SalesRepresentative, 
   RepresentativeCustody, CustodyMovement, SalesReturn, SalesReturnLine,
-  PurchaseReturn, PurchaseReturnLine, ScrapSaleDocument, TreasuryTransaction, BankTransaction, isDebitNatureCategory
+  PurchaseReturn, PurchaseReturnLine, ScrapSaleDocument, TreasuryTransaction, BankTransaction,
+  VoucherApprovalRequest, isDebitNatureCategory
 } from '../types/erp';
+import { PermissionService } from './permissions';
 import { InventoryEngine } from './inventory';
 import { AccountingEngine } from './accounting';
 import { AuthorizationService } from './authorization';
@@ -1177,6 +1179,185 @@ export class WorkflowService {
   }
 
   /**
+   * YZ-59 — فصل المهام على السندات (قرار صاحب النظام: «اللي يعمل السند مش هو اللي
+   * يعتمده»).
+   *
+   * A user who holds the module's 'approve' permission posts their own voucher and
+   * is recorded as its approver. A user who does NOT hold it cannot post money at
+   * all: the voucher is stored as a pending approval request (no journal, no
+   * balance change, no stock effect) and someone else with 'approve' releases it.
+   * When nobody in the company can approve, the voucher is refused outright with a
+   * message naming the missing permission — never silently posted.
+   */
+  private static voucherApprovalGate(params: {
+    module: 'customers' | 'suppliers';
+    voucherKind: 'customer_receipt' | 'supplier_payment';
+    actorId?: string;
+    actorName?: string;
+    summary: VoucherApprovalRequest['summary'];
+    payload: Record<string, unknown>;
+    isTest?: boolean;
+  }): { blocked?: string; request?: VoucherApprovalRequest } {
+    const db = erpDb.getSnapshot();
+    const canApprove = AuthorizationService.enforce(params.module, 'approve', {
+      userId: params.actorId, userName: params.actorName, isTest: params.isTest,
+    }).allowed;
+    if (canApprove) return {};
+
+    const otherApprovers = db.users.filter(u => u.active && u.id !== params.actorId
+      && PermissionService.hasPermissionForUser(u, params.module, 'approve'));
+    if (otherApprovers.length === 0) {
+      return {
+        blocked: `سند (${params.summary.reference || params.voucherKind}) محتاج اعتماد شخص تاني، `
+          + 'ومفيش مستخدم تاني عنده صلاحية «اعتماد» على '
+          + (params.module === 'customers' ? 'العملاء' : 'الموردين')
+          + ' — ادّي الصلاحية لمستخدم مناسب من شاشة الصلاحيات، أو خلّي اللي بيعمل السند عنده صلاحية الاعتماد.',
+      };
+    }
+
+    const request: VoucherApprovalRequest = {
+      id: generateErpId('vap'),
+      voucherKind: params.voucherKind,
+      module: params.module,
+      payload: params.payload,
+      summary: params.summary,
+      createdBy: params.actorId || '',
+      createdByName: params.actorName || '',
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+      isTest: params.isTest,
+    };
+    erpDb.mutate(draft => {
+      if (!Array.isArray(draft.voucherApprovals)) draft.voucherApprovals = [];
+      draft.voucherApprovals.push(request);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: params.actorId || 'usr-admin',
+        userName: params.actorName || '',
+        module: params.module === 'customers' ? 'العملاء - سندات قبض' : 'الموردون - سندات صرف',
+        action: 'create',
+        recordId: request.id,
+        description: `سند معلّق للاعتماد (فصل المهام): ${params.voucherKind === 'customer_receipt' ? 'قبض' : 'صرف'} `
+          + `${params.summary.amount.toLocaleString('ar-EG')} ${params.summary.currency} `
+          + `لـ ${params.summary.partyName} بتاريخ ${params.summary.date} — عمله ${params.actorName || params.actorId} `
+          + 'ولازم يعتمده مستخدم تاني قبل الترحيل.',
+      });
+    });
+    return { request };
+  }
+
+  /** YZ-59 — approve a pending voucher: replays the SAME creation path as its approver. */
+  public static approveVoucher(params: {
+    requestId: string;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string; paymentId?: string; paymentNumber?: string } {
+    const db = erpDb.getSnapshot();
+    const request = (db.voucherApprovals || []).find(v => v.id === params.requestId);
+    if (!request) return { success: false, error: 'طلب اعتماد السند غير موجود' };
+    if (request.status !== 'pending') return { success: false, error: 'طلب الاعتماد ده اتعالج بالفعل' };
+
+    const guard = AuthorizationService.enforce(request.module, 'approve', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+    if (guard.userId && guard.userId === request.createdBy) {
+      return {
+        success: false,
+        error: 'فصل المهام: السند اللي انت عملته مش انت اللي تعتمده — لازم مستخدم تاني عنده صلاحية الاعتماد يعتمده.',
+      };
+    }
+
+    const replayPayload = {
+      ...(request.payload as Record<string, unknown>),
+      userId: guard.userId,
+      userName: guard.userName,
+      isTest: request.isTest,
+      createdBy: request.createdBy,
+      createdByName: request.createdByName,
+      approvedBy: guard.userId,
+      approvedByName: guard.userName,
+    };
+    const replay = request.voucherKind === 'customer_receipt'
+      ? WorkflowService.recordCustomerPayment(replayPayload as Parameters<typeof WorkflowService.recordCustomerPayment>[0])
+      : WorkflowService.recordSupplierPayment(replayPayload as Parameters<typeof WorkflowService.recordSupplierPayment>[0]);
+    if (!replay.success) return { success: false, error: replay.error };
+
+    erpDb.mutate(draft => {
+      const req = (draft.voucherApprovals || []).find(v => v.id === request.id);
+      if (req) {
+        req.status = 'approved';
+        req.decidedBy = guard.userId;
+        req.decidedByName = guard.userName;
+        req.decidedAt = new Date().toISOString();
+        req.paymentId = replay.payment?.id;
+        req.paymentNumber = replay.payment?.paymentNumber;
+      }
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId || 'usr-admin',
+        userName: guard.userName || '',
+        module: request.module === 'customers' ? 'العملاء - سندات قبض' : 'الموردون - سندات صرف',
+        action: 'approve',
+        recordId: request.id,
+        description: `اعتماد سند ${request.voucherKind === 'customer_receipt' ? 'قبض' : 'صرف'} `
+          + `${request.summary.amount.toLocaleString('ar-EG')} ${request.summary.currency} لـ ${request.summary.partyName} `
+          + `— عمله ${request.createdByName || request.createdBy} واعتمده ${guard.userName || guard.userId}`
+          + (replay.payment?.paymentNumber ? ` (سند رقم ${replay.payment.paymentNumber})` : ''),
+      });
+    });
+
+    return { success: true, paymentId: replay.payment?.id, paymentNumber: replay.payment?.paymentNumber };
+  }
+
+  /** YZ-59 — reject a pending voucher with a written reason (nothing is posted). */
+  public static rejectVoucher(params: {
+    requestId: string;
+    reason: string;
+    userId?: string;
+    userName?: string;
+    isTest?: boolean;
+  }): { success: boolean; error?: string } {
+    const db = erpDb.getSnapshot();
+    const request = (db.voucherApprovals || []).find(v => v.id === params.requestId);
+    if (!request) return { success: false, error: 'طلب اعتماد السند غير موجود' };
+    if (request.status !== 'pending') return { success: false, error: 'طلب الاعتماد ده اتعالج بالفعل' };
+    const guard = AuthorizationService.enforce(request.module, 'approve', {
+      userId: params.userId, userName: params.userName, isTest: params.isTest,
+    });
+    if (!guard.allowed) return { success: false, error: guard.error };
+    const reason = String(params.reason || '').trim();
+    if (!reason) return { success: false, error: 'رفض السند يتطلب سببًا مكتوبًا يتسجل في سجل التدقيق' };
+
+    erpDb.mutate(draft => {
+      const req = (draft.voucherApprovals || []).find(v => v.id === request.id);
+      if (req) {
+        req.status = 'rejected';
+        req.decidedBy = guard.userId;
+        req.decidedByName = guard.userName;
+        req.decidedAt = new Date().toISOString();
+        req.rejectReason = reason;
+      }
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: guard.userId || 'usr-admin',
+        userName: guard.userName || '',
+        module: request.module === 'customers' ? 'العملاء - سندات قبض' : 'الموردون - سندات صرف',
+        action: 'cancel',
+        recordId: request.id,
+        description: `رفض سند ${request.voucherKind === 'customer_receipt' ? 'قبض' : 'صرف'} `
+          + `${request.summary.amount.toLocaleString('ar-EG')} ${request.summary.currency} لـ ${request.summary.partyName} `
+          + `— السبب: ${reason} (لم يُرحَّل أي قيد)`,
+      });
+    });
+    return { success: true };
+  }
+
+  /**
    * 3. Customer Payments & Manual Invoice Allocations
    */
   public static recordCustomerPayment(params: {
@@ -1208,11 +1389,44 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; payment?: Payment; noOpenInvoiceWarning?: string; error?: string } {
+    /** YZ-59 — set by approveVoucher() when a second person releases the voucher. */
+    createdBy?: string;
+    createdByName?: string;
+    approvedBy?: string;
+    approvedByName?: string;
+  }): {
+    success: boolean;
+    payment?: Payment;
+    noOpenInvoiceWarning?: string;
+    error?: string;
+    /** YZ-59 — the voucher was stored for a second person's approval; nothing was posted. */
+    pendingApproval?: boolean;
+    approvalRequest?: VoucherApprovalRequest;
+  } {
     // RBAC: recording customer receipts requires 'create' on customers (AR)
     const guard = AuthorizationService.enforce('customers', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
     params = { ...params, userId: guard.userId, userName: guard.userName };
+
+    // YZ-59 — فصل المهام: مين عمل السند مش هو اللي يعتمده.
+    const approvalGate = WorkflowService.voucherApprovalGate({
+      module: 'customers',
+      voucherKind: 'customer_receipt',
+      actorId: guard.userId,
+      actorName: guard.userName,
+      isTest: params.isTest,
+      summary: {
+        partyName: (erpDb.getSnapshot().customers.find(c => c.id === params.customerId) || {} as Customer).name || params.customerId,
+        amount: params.amount,
+        currency: params.currency,
+        paymentMethod: params.paymentMethod,
+        date: params.date,
+        reference: params.reference,
+      },
+      payload: { ...params, userId: undefined, userName: undefined },
+    });
+    if (approvalGate.blocked) return { success: false, error: approvalGate.blocked };
+    if (approvalGate.request) return { success: true, pendingApproval: true, approvalRequest: approvalGate.request };
 
     const db = erpDb.getSnapshot();
     const customer = db.customers.find(c => c.id === params.customerId);
@@ -1516,6 +1730,10 @@ export class WorkflowService {
         withholdingInvoiceId,
         withholdingReversedAmountEGP: documentedWithholding > 0 ? 0 : undefined,
         isTest: params.isTest,
+        createdBy: params.createdBy || guard.userId,
+        createdByName: params.createdByName || guard.userName,
+        approvedBy: params.approvedBy || guard.userId,
+        approvedByName: params.approvedByName || guard.userName,
       };
 
       draft.payments.push(createdPayment);
@@ -1589,11 +1807,44 @@ export class WorkflowService {
     userId?: string;
     userName?: string;
     isTest?: boolean;
-  }): { success: boolean; payment?: Payment; overpaymentWarning?: string; error?: string } {
+    /** YZ-59 — set by approveVoucher() when a second person releases the voucher. */
+    createdBy?: string;
+    createdByName?: string;
+    approvedBy?: string;
+    approvedByName?: string;
+  }): {
+    success: boolean;
+    payment?: Payment;
+    overpaymentWarning?: string;
+    error?: string;
+    /** YZ-59 — the voucher was stored for a second person's approval; nothing was posted. */
+    pendingApproval?: boolean;
+    approvalRequest?: VoucherApprovalRequest;
+  } {
     // RBAC: supplier payments require 'create' on suppliers (AP)
     const guard = AuthorizationService.enforce('suppliers', 'create', { userId: params.userId, userName: params.userName, isTest: params.isTest });
     if (!guard.allowed) return { success: false, error: guard.error };
     params = { ...params, userId: guard.userId, userName: guard.userName };
+
+    // YZ-59 — فصل المهام على سند الصرف كذلك.
+    const approvalGate = WorkflowService.voucherApprovalGate({
+      module: 'suppliers',
+      voucherKind: 'supplier_payment',
+      actorId: guard.userId,
+      actorName: guard.userName,
+      isTest: params.isTest,
+      summary: {
+        partyName: (erpDb.getSnapshot().suppliers.find(sp => sp.id === params.supplierId) || {} as Supplier).name || params.supplierId,
+        amount: params.amount,
+        currency: params.currency,
+        paymentMethod: params.paymentMethod,
+        date: params.date,
+        reference: params.reference,
+      },
+      payload: { ...params, userId: undefined, userName: undefined },
+    });
+    if (approvalGate.blocked) return { success: false, error: approvalGate.blocked };
+    if (approvalGate.request) return { success: true, pendingApproval: true, approvalRequest: approvalGate.request };
 
     const db = erpDb.getSnapshot();
     const supplier = db.suppliers.find(s => s.id === params.supplierId);
@@ -1758,6 +2009,10 @@ export class WorkflowService {
         notes: params.notes,
         journalEntryId: jvResult.entry?.id,
         isTest: params.isTest,
+        createdBy: params.createdBy || guard.userId,
+        createdByName: params.createdByName || guard.userName,
+        approvedBy: params.approvedBy || guard.userId,
+        approvedByName: params.approvedByName || guard.userName,
       };
 
       draft.payments.push(createdPayment);

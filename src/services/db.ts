@@ -9,7 +9,7 @@ import {
   TreasuryTransaction, Expense, CostCenter, Account, JournalEntry, AccountingPeriod, 
   StandardCostRate, SalesForecast, AccountMapping, AuditLog, User, ExportShipment,
   ProductFamily, ProductionPayrollDistribution, ScrapSaleDocument, AppSettings,
-  InvoiceTemplateSettings, WithholdingAdjustment, FxRate,
+  InvoiceTemplateSettings, WithholdingAdjustment, FxRate, VoucherApprovalRequest,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -122,6 +122,8 @@ export interface ERPDatabaseSchema {
   inventoryCounts: InventoryCount[];
   inventoryCountLines: InventoryCountLine[];
   payments: Payment[];
+  /** YZ-59 — vouchers waiting for a second person's approval (segregation of duties). */
+  voucherApprovals: VoucherApprovalRequest[];
   paymentAllocations: PaymentAllocation[];
   cheques: Cheque[];
   bankAccounts: BankAccount[];
@@ -1382,6 +1384,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     inventoryCounts: [],
     inventoryCountLines: [],
     payments: [],
+    voucherApprovals: [],
     paymentAllocations: [],
     cheques: [],
     bankAccounts: INITIAL_BANK_ACCOUNTS.map(b => ({ ...b })),
@@ -1886,6 +1889,7 @@ export function normalizeStoredDatabase(parsed: any): ERPDatabaseSchema {
     ...parsed,
     // New collections/settings stay backward compatible with older saves.
     payrollDistributions: Array.isArray(parsed.payrollDistributions) ? parsed.payrollDistributions : [],
+    voucherApprovals: Array.isArray(parsed.voucherApprovals) ? parsed.voucherApprovals : [],
     scrapSales: Array.isArray(parsed.scrapSales) ? parsed.scrapSales : [],
     fxRates: Array.isArray(parsed.fxRates) ? parsed.fxRates : [],
     settings: {
@@ -2186,6 +2190,7 @@ class ERPDatabaseService {
       // allocations away too (same reasoning as productionConsumptions).
       draft.paymentAllocations = draft.paymentAllocations.filter(a => draft.payments.some(p => p.id === a.paymentId));
       draft.qualityInspections = draft.qualityInspections.filter(q => !q.isTest);
+      draft.voucherApprovals = (draft.voucherApprovals || []).filter(v => !v.isTest);
 
       // Recalculate account balances based on remaining posted journal entries
       draft.accounts.forEach(acc => {

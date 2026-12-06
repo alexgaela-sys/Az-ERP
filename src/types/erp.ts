@@ -798,6 +798,45 @@ export interface Payment {
   cancelReason?: string;
   /** The reversing journals this cancellation posted (oldest first). */
   reversalJournalEntryIds?: string[];
+  /** YZ-59 — who created the voucher and who approved it (segregation of duties). */
+  createdBy?: string;
+  createdByName?: string;
+  approvedBy?: string;
+  approvedByName?: string;
+}
+
+/**
+ * YZ-59 — فصل المهام على السندات: سند عمله موظف مش من حقه الاعتماد بيتحفظ هنا
+ * كطلب معلّق (من غير أي قيد ولا تأثير على الأرصدة)، وبيعتمده مستخدم تاني عنده
+ * صلاحية approve على نفس الوحدة. الاعتماد بيعيد تشغيل نفس دالة إنشاء السند بنفس
+ * البيانات، فالتحقق والترحيل مسار واحد ومفيش نسخة تانية من منطق الفلوس.
+ */
+export interface VoucherApprovalRequest {
+  id: string;
+  voucherKind: 'customer_receipt' | 'supplier_payment';
+  /** The permission module that governs approving this voucher. */
+  module: 'customers' | 'suppliers';
+  /** The exact create-params, replayed on approval. */
+  payload: Record<string, unknown>;
+  summary: {
+    partyName: string;
+    amount: number;
+    currency: string;
+    paymentMethod: string;
+    date: string;
+    reference: string;
+  };
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedBy?: string;
+  decidedByName?: string;
+  decidedAt?: string;
+  rejectReason?: string;
+  paymentId?: string;
+  paymentNumber?: string;
+  isTest?: boolean;
 }
 
 export interface PaymentAllocation {

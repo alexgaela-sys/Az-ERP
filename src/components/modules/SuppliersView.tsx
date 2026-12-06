@@ -11,6 +11,7 @@ import { Supplier } from '../../types/erp';
 import { WorkflowService } from '../../services/workflows';
 import { MasterDataService } from '../../services/masterData';
 import { printDocument } from '../printUtils';
+import { VoucherApprovalQueue } from '../VoucherApprovalQueue';
 
 export const SuppliersView: React.FC = () => {
   const db = erpDb.getSnapshot();
@@ -102,6 +103,13 @@ export const SuppliersView: React.FC = () => {
 
     if (!res.success) {
       alert(res.error || 'خطأ في تسجيل السداد');
+      return;
+    }
+    // YZ-59: فصل المهام — السند اتحفظ معلّق ومفيش قيد ولا تأثير على رصيد المورد.
+    if (res.pendingApproval) {
+      alert('السند اتحفظ معلّق للاعتماد (فصل المهام): اللي بيعمل السند مش هو اللي يعتمده. '
+        + 'هيظهر في «سندات معلّقة للاعتماد» فوق، وبعد اعتماده من مستخدم تاني بيتشرح ويتأثر بيه رصيد المورد.');
+      setShowPaymentModal(null);
       return;
     }
     if (res.overpaymentWarning) {
@@ -347,6 +355,9 @@ export const SuppliersView: React.FC = () => {
 
   return (
     <div className="space-y-6 text-right">
+      {/* YZ-59 — سندات معلّقة للاعتماد */}
+      <VoucherApprovalQueue module="suppliers" />
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
