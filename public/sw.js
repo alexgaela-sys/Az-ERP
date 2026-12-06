@@ -20,8 +20,17 @@
 // same-origin file) is unchanged: still network-first with a cache
 // fallback, so a real app update is always picked up on the next reload.
 // Bumped so devices on the old worker refresh and adopt the new strategy.
-const CACHE_NAME = 'yz-erp-static-v4';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest'];
+// v5: the public demo (/demo) is its own document. Navigations are now
+// cached under a per-document key so an offline reload of /demo serves the
+// demo page, never the real app shell (and vice versa).
+const CACHE_NAME = 'yz-erp-static-v5';
+const APP_SHELL = ['/', '/index.html', '/demo', '/demo.html', '/manifest.webmanifest'];
+// Which cached document a navigation belongs to. /demo keeps its own key.
+const documentCacheKey = (url) => {
+  const path = new URL(url).pathname;
+  if (path === '/demo' || path === '/demo.html' || path.indexOf('/demo/') === 0) return '/demo';
+  return '/index.html';
+};
 const isHashedBuildAsset = (url) => /\/assets\//.test(new URL(url).pathname);
 
 self.addEventListener('install', (event) => {
@@ -51,14 +60,17 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   if (req.mode === 'navigate') {
+    const key = documentCacheKey(req.url);
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy)).catch(() => undefined);
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(key, copy)).catch(() => undefined);
+          }
           return res;
         })
-        .catch(() => caches.match('/index.html').then((r) => r || Response.error()))
+        .catch(() => caches.match(key).then((r) => r || Response.error()))
     );
     return;
   }

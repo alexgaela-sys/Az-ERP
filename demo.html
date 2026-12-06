@@ -98,5 +98,15 @@
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      // Register the PWA service worker so an offline reload of /demo still
+      // opens the demo (the worker keeps the demo document under its own
+      // cache key; see public/sw.js). Optional: the page works without it.
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js').catch(function () { /* SW is optional */ });
+        });
+      }
+    </script>
   </body>
 </html>
