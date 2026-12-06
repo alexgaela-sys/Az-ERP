@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useModuleWriteAccess } from '../../hooks/usePermissions';
 import { 
-  KeyRound, Plus, Shield, UserCheck, 
+  KeyRound, Plus, Shield, ShieldCheck, UserCheck, 
   Lock, Check, Trash2, Key, Power
 } from 'lucide-react';
 import { erpDb, CLOUD_STORAGE_MODE } from '../../services/db';
@@ -65,7 +65,9 @@ export const UsersView: React.FC = () => {
       if (!mail) { alert('البريد الإلكتروني مطلوب: هو اسم الدخول للنظام'); return; }
       setBusy(true);
       const acc = await callAdminUsers({
-        action: 'create', email: mail, password, role: role === 'Super Admin' ? 'admin' : 'staff',
+        // YZ-SEC (006): the sign-in account carries the REAL role, so the server
+        // can enforce it. 'admin' is the owner role; everything else is a role name.
+        action: 'create', email: mail, password, role: role === 'Super Admin' ? 'admin' : role,
       });
       if (!acc.ok || !acc.user_id) {
         setBusy(false);
@@ -124,13 +126,32 @@ export const UsersView: React.FC = () => {
     if (!pw) return;
     setBusy(true);
     const acc = await callAdminUsers({
-      action: 'create', email: u.email, password: pw, role: u.role === 'Super Admin' ? 'admin' : 'staff',
+      action: 'create', email: u.email, password: pw,
+      role: u.role === 'Super Admin' ? 'admin' : u.role,
     });
     if (!acc.ok || !acc.user_id) { setBusy(false); alert(acc.ok ? 'تعذر الإنشاء' : acc.messageAr); return; }
     const res = MasterDataService.linkAuthUser(u.id, acc.user_id, { userId: 'usr-admin', userName: 'المشرف العام (Admin)' });
     setBusy(false);
     if (!res.success) { alert(res.error || 'تعذر ربط الحساب'); return; }
     alert('تم إنشاء حساب الدخول. يدخل الموظف ببريده وكلمة المرور التي كتبتها.');
+  };
+
+  /**
+   * YZ-SEC (006): push this user's ERP role to the server as the member's role.
+   * The server is what enforces permissions now, so a role changed here must be
+   * sent there too — otherwise the login keeps its previous server role.
+   */
+  const handleSyncServerRole = async (u: User) => {
+    if (busy || !u.authUserId) return;
+    setBusy(true);
+    const r = await callAdminUsers({
+      action: 'set_role', user_id: u.authUserId,
+      role: u.role === 'Super Admin' ? 'admin' : u.role,
+    });
+    setBusy(false);
+    alert(r.ok
+      ? `تم تثبيت الدور «${u.role}» على السيرفر — الصلاحيات دي هي اللي هتتنفذ`
+      : r.messageAr);
   };
 
   const handleResetPassword = async (u: User) => {
@@ -346,6 +367,16 @@ export const UsersView: React.FC = () => {
                         title="تغيير كلمة المرور"
                       >
                         <KeyRound className="w-4 h-4" />
+                      </button>
+                    )}
+                    {CLOUD_STORAGE_MODE && u.authUserId && u.role !== 'Super Admin' && (
+                      <button
+                        onClick={() => void handleSyncServerRole(u)}
+                        disabled={busy}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer disabled:opacity-40"
+                        title={`تثبيت الدور «${u.role}» على السيرفر (ده اللي بيتنفذ فعليًا)`}
+                      >
+                        <ShieldCheck className="w-4 h-4" />
                       </button>
                     )}
                     {u.role !== 'Super Admin' && (

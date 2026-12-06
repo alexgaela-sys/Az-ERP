@@ -66,11 +66,20 @@ export class AuthorizationService {
       if (!user.active) {
         return { allowed: false, error: `حساب المستخدم (${user.name}) معطل - ${DENIED_SUFFIX}`, userId: user.id, userName: user.name };
       }
-      if (user.role === this.SUPER_ADMIN_ROLE) {
+      // YZ-SEC (006): the SESSION user carries the role the server reported at
+      // sign-in (cloudIdentity.ts overrides it), so editing the local users list
+      // cannot escalate anything. Local/offline mode has no server role and falls
+      // back to the stored record exactly as before.
+      const actor = {
+        role: session.user.role || user.role,
+        permissions: (session.user as { permissions?: Record<string, PermissionAction[]> }).permissions
+          ?? user.permissions,
+      };
+      if (actor.role === this.SUPER_ADMIN_ROLE) {
         return { allowed: true, userId: user.id, userName: user.name };
       }
-      if (!PermissionService.hasPermissionForUser(user, module, action)) {
-        return { allowed: false, error: `الدور (${user.role}) ${DENIED_SUFFIX}`, userId: user.id, userName: user.name };
+      if (!PermissionService.hasPermissionForUser(actor, module, action)) {
+        return { allowed: false, error: `الدور (${actor.role}) ${DENIED_SUFFIX}`, userId: user.id, userName: user.name };
       }
       return { allowed: true, userId: user.id, userName: user.name };
     }

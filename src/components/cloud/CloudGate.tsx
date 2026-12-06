@@ -298,13 +298,15 @@ export const CloudGate: React.FC<{ children: React.ReactNode }> = ({ children })
   const finish = useCallback(async () => {
     if (!rt) return;
     const session = rt.auth.getSession();
-    let isDbAdmin = false;
+    let serverRole: string | null = null;
     try {
-      isDbAdmin = (await rt.store.stats()).role === 'admin';
+      serverRole = (await rt.store.stats()).role ?? null;
     } catch {
-      isDbAdmin = false;
+      serverRole = null;
     }
-    const who = { email: session?.email ?? '', authUserId: session?.userId ?? '', isDbAdmin };
+    const isDbAdmin = serverRole === 'admin';
+    // YZ-SEC (006): the role the SERVER reports governs the app from here on.
+    const who = { email: session?.email ?? '', authUserId: session?.userId ?? '', isDbAdmin, serverRole };
     const res = resolveCloudIdentity(erpDb.getSnapshot().users, who);
     if (res.ok) {
       AuthService.startCloudSession(res.user);

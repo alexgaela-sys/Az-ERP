@@ -5,10 +5,12 @@
 import { getCloudRuntime } from './cloudRuntime';
 
 export type AdminUsersRequest =
-  | { action: 'create'; email: string; password: string; role?: 'admin' | 'staff' }
+  // YZ-SEC (006): the role is the app's real role name ('Accountant', …);
+  // 'admin' is the owner role. The server validates it and falls back to 'Viewer'.
+  | { action: 'create'; email: string; password: string; role?: string }
   | { action: 'set_password'; user_id: string; password: string }
   | { action: 'set_active'; user_id: string; active: boolean }
-  | { action: 'set_role'; user_id: string; role: 'admin' | 'staff' }
+  | { action: 'set_role'; user_id: string; role: string }
   | { action: 'delete'; user_id: string };
 
 export type AdminUsersResult = { ok: true; user_id?: string } | { ok: false; messageAr: string };

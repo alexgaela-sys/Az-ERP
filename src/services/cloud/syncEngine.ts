@@ -461,7 +461,12 @@ export class CloudSync {
         return false;
       }
       if (res.status === 'forbidden') {
-        this.setStatus({ state: 'error', message: MSG_FORBIDDEN, code: 'forbidden' }, true);
+        // YZ-SEC (006): the server explains itself in Arabic (role, action,
+        // closed period, posted document). Show that instead of a generic line.
+        this.setStatus(
+          { state: 'error', message: res.messageAr || MSG_FORBIDDEN, code: 'forbidden' },
+          true,
+        );
         return false;
       }
       this.setStatus({ state: 'error', message: `رفض الخادم الحفظ (${res.reason ?? 'invalid'})`, code: 'invalid' }, true);

@@ -9,13 +9,35 @@
 //
 // Pure functions apart from ensureOwnerUser, so they can be tested without a browser.
 
-import { User } from '../../types/erp';
+import { RoleName, User } from '../../types/erp';
 
 export interface CloudSignIn {
   email: string;
   authUserId: string;
   /** erp_members.role === 'admin' as reported by the server (never taken from the browser). */
   isDbAdmin: boolean;
+  /**
+   * YZ-SEC (006): the member's real role as reported by the server
+   * (erp_stats().role). It governs the app; the local users list only labels the
+   * person, so editing IndexedDB can no longer open a single extra screen.
+   */
+  serverRole?: string | null;
+}
+
+/** Every role name the app knows, in one place. */
+export const APP_ROLES: RoleName[] = [
+  'Super Admin', 'General Manager', 'Chief Accountant', 'Accountant',
+  'Cost Accountant', 'Warehouse Manager', 'Warehouse Employee', 'Sales Manager',
+  'Sales Representative', 'Purchasing Manager', 'Production Manager',
+  'Treasury Accountant', 'Viewer',
+];
+
+/** Server role string → app RoleName ('admin' is the owner role). */
+export function toAppRole(serverRole: string | null | undefined): RoleName | null {
+  const r = (serverRole || '').trim();
+  if (!r) return null;
+  if (r === 'admin') return 'Super Admin';
+  return (APP_ROLES as string[]).includes(r) ? (r as RoleName) : null;
 }
 
 export type IdentityResult =
@@ -37,7 +59,10 @@ export function resolveCloudIdentity(users: User[], who: CloudSignIn): IdentityR
     if (!found.active) {
       return { ok: false, reason: 'disabled', messageAr: 'هذا الحساب معطّل حاليًا، يرجى مراجعة المسؤول.' };
     }
-    return { ok: true, user: found, needsLink: !!who.authUserId && found.authUserId !== who.authUserId };
+    // YZ-SEC (006): the server's role wins over the one stored in the users list.
+    const serverRole = toAppRole(who.serverRole);
+    const user = serverRole && serverRole !== found.role ? { ...found, role: serverRole } : found;
+    return { ok: true, user, needsLink: !!who.authUserId && found.authUserId !== who.authUserId };
   }
   if (who.isDbAdmin) {
     return { ok: false, reason: 'bootstrap', messageAr: '' };

@@ -6,15 +6,16 @@
 // the caller really is an approved admin member before it does anything.
 //
 // Actions (JSON body):
-//   create        { email, password, role?: 'admin'|'staff' }  -> { ok, user_id }
+//   create        { email, password, role?: <app role> }  -> { ok, user_id }
 //   set_password  { user_id, password }
 //   set_active    { user_id, active }          (disables sign-in and ERP access)
-//   set_role      { user_id, role: 'admin'|'staff' }
+//   set_role      { user_id, role: <app role> }
 //   delete        { user_id }
 //
-// What each ERP user may DO inside the app (Accountant, Warehouse ... and the
-// per-module permissions) is stored in the ERP's own users list, not here. Here a
-// login is only "allowed in" (staff) or "may also manage users and import" (admin).
+// YZ-SEC (006): the member's role IS the app's real role name ('Accountant',
+// 'Warehouse Manager', …) and the database enforces it on every write. 'admin'
+// stays the owner role (manage users, bulk import, full access). An unknown role
+// is stored as 'Viewer' (read-only) — never as something broader.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
@@ -59,7 +60,18 @@ Deno.serve(async (req: Request) => {
   let body: any;
   try { body = await req.json(); } catch { return reply({ ok: false, error: 'bad_json' }, 400); }
   const action = String(body?.action ?? '');
-  const memberRole = (r: unknown) => (r === 'admin' ? 'admin' : 'staff');
+  const APP_ROLES = new Set([
+    'General Manager', 'Chief Accountant', 'Accountant', 'Cost Accountant',
+    'Warehouse Manager', 'Warehouse Employee', 'Sales Manager',
+    'Sales Representative', 'Purchasing Manager', 'Production Manager',
+    'Treasury Accountant', 'Viewer',
+  ]);
+  const memberRole = (r: unknown) => {
+    const role = String(r ?? '').trim();
+    if (role === 'admin') return 'admin';
+    if (APP_ROLES.has(role)) return role;
+    return 'Viewer';
+  };
 
   try {
     if (action === 'create') {
