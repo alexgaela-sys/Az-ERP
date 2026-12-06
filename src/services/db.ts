@@ -15,6 +15,7 @@ import {
   FixedAsset,
   Partner,
   PartnerMovement,
+  ExportAdvance,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -161,6 +162,8 @@ export interface ERPDatabaseSchema {
   /** YZ-66 — الشركاء وحركات جاري حساباتهم. */
   partners: Partner[];
   partnerMovements: PartnerMovement[];
+  /** YZ-68 — دفعات مقدمة من عملاء التصدير (2106). */
+  exportAdvances: ExportAdvance[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -494,6 +497,9 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
   // Fixed assets (YZ-65)
   accumulated_depreciation: 'acc-1299',
   depreciation_expense: 'acc-6110',
+
+  // Export advances (YZ-68)
+  export_customer_advance: 'acc-2106',
 
   // Partners (YZ-66)
   partners_current: 'acc-3105',
@@ -1474,6 +1480,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     fixedAssets: [],
     partners: [],
     partnerMovements: [],
+    exportAdvances: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
@@ -1601,6 +1608,7 @@ export function applyFullChartMigration(
   add(A('7102', 'خسائر بيع واستبعاد أصول ثابتة', 'Loss on Disposal of Fixed Assets', 'Other Expenses', 'acc-7', 2));
   // YZ-66 — جاري الشركاء والمسحوبات: 3105 رصيد الشريك، و3106 مسحوباته (حساب
   // مقابل بيقلّل حقوق الملكية لحد ما يتقفل على 3105).
+  add(A('2106', 'دفعات مقدمة من عملاء التصدير', 'Advances from Export Customers', 'Liabilities', 'acc-21', 3));
   add(A('3105', 'جاري الشركاء', "Partners' Current Accounts", 'Equity', 'acc-3', 2));
   add(A('3106', 'مسحوبات الشركاء', "Partners' Drawings", 'Equity', 'acc-3', 2));
   add(A('6111', 'فوائد القروض والأقساط', 'Loan Interest', 'Operating Expenses', 'acc-6', 2));

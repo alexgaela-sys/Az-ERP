@@ -11,8 +11,12 @@ import { ExportShipment } from '../../types/erp';
 import { FxRateCheckService } from '../../services/fxRateCheck';
 import { ReversalService } from '../../services/reversal';
 import { ReversalButton } from '../ReversalButton';
+import { ExportAdvanceService } from '../../services/exportAdvances';
+import { useDbVersion } from '../../hooks/useDbVersion';
+import { ExportAdvance } from '../../types/erp';
 
 export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = ({ onNavigateTab }) => {
+  const dbVersion = useDbVersion();
   const db = erpDb.getSnapshot();
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedShipment, setSelectedShipment] = useState<ExportShipment | null>(null);
@@ -44,6 +48,51 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
   const [collectTick, setCollectTick] = useState(0);
 
   const exportCustomers = db.customers.filter(c => c.customerType === 'export');
+
+  // YZ-68 — دفعات مقدمة من عملاء التصدير (2106)
+  const advances = (db.exportAdvances || []).slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  const openAdvances = advances.filter(a => a.remainingUsd > 0.0001);
+  const [showAdvanceModal, setShowAdvanceModal] = useState(false);
+  const [advCustomerId, setAdvCustomerId] = useState('');
+  const [advDate, setAdvDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [advUsd, setAdvUsd] = useState('');
+  const [advRate, setAdvRate] = useState(String(db.company.currentUsdExchangeRate));
+  const [advMethod, setAdvMethod] = useState<'bank' | 'cash'>('bank');
+  const [advBankId, setAdvBankId] = useState('');
+  const [advDesc, setAdvDesc] = useState('');
+  const [advMsg, setAdvMsg] = useState<string | null>(null);
+  const [advErr, setAdvErr] = useState<string | null>(null);
+  const [applyAdvance, setApplyAdvance] = useState<ExportAdvance | null>(null);
+  const [applyInvoiceId, setApplyInvoiceId] = useState('');
+  const [applyUsd, setApplyUsd] = useState('');
+  const [applyDate, setApplyDate] = useState(() => new Date().toISOString().split('T')[0]);
+
+  const handleRecordAdvance = () => {
+    setAdvMsg(null); setAdvErr(null);
+    const res = ExportAdvanceService.record({
+      customerId: advCustomerId, date: advDate, amountUsd: Number(advUsd) || 0,
+      exchangeRate: Number(advRate) || 0, method: advMethod,
+      bankAccountId: advMethod === 'bank' ? advBankId || undefined : undefined,
+      description: advDesc,
+      userId: AuthService.getCurrentSession()?.user?.id, userName: AuthService.getCurrentSession()?.user?.name,
+    });
+    if (!res.success) { setAdvErr(res.error || 'تعذر تسجيل الدفعة'); return; }
+    setShowAdvanceModal(false); setAdvUsd(''); setAdvDesc('');
+    setAdvMsg(res.message || 'تم تسجيل الدفعة المقدمة');
+  };
+
+  const handleApplyAdvance = () => {
+    if (!applyAdvance) return;
+    setAdvMsg(null); setAdvErr(null);
+    const res = ExportAdvanceService.apply({
+      advanceId: applyAdvance.id, invoiceId: applyInvoiceId, date: applyDate,
+      amountUsd: Number(applyUsd) || undefined,
+      userId: AuthService.getCurrentSession()?.user?.id, userName: AuthService.getCurrentSession()?.user?.name,
+    });
+    if (!res.success) { setAdvErr(res.error || 'تعذر تطبيق الدفعة'); return; }
+    setApplyAdvance(null); setApplyInvoiceId(''); setApplyUsd('');
+    setAdvMsg(res.message || 'تم التطبيق');
+  };
 
   // F12: only posted, unlinked USD export invoices are linkable.
   const linkableInvoices = db.salesInvoices.filter(i =>
@@ -473,6 +522,184 @@ export const ExportView: React.FC<{ onNavigateTab?: (tab: string) => void }> = (
       )}
 
       {/* Export collection modal (F12) */}
+      {/* YZ-68 — دفعات مقدمة من عملاء التصدير (2106) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-xs text-slate-800">دفعات مقدمة من عملاء التصدير (2106)</h3>
+            <p className="text-[11px] text-slate-500">دولارات وصلت قبل الفاتورة بتتحجز في 2106، وبتتطبق على فاتورة التصدير وقت ما تترحّل — وفرق سعر الصرف بيرحّل ربح/خسارة عملة.</p>
+          </div>
+          <button onClick={() => { setShowAdvanceModal(true); setAdvErr(null); }} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white hover:bg-slate-800">
+            <Plus className="w-3.5 h-3.5" />
+            دفعة مقدمة
+          </button>
+        </div>
+
+        {advMsg && <div className="m-3 rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-[11px] font-bold text-emerald-800">{advMsg}</div>}
+        {advErr && <div className="m-3 rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-800">{advErr}</div>}
+
+        <table className="w-full text-right text-[11px]">
+          <thead className="bg-slate-100 text-slate-700 font-bold">
+            <tr>
+              <th className="p-2.5">الدفعة</th>
+              <th className="p-2.5 text-center">التاريخ</th>
+              <th className="p-2.5">العميل</th>
+              <th className="p-2.5 text-center">المبلغ ($)</th>
+              <th className="p-2.5 text-center">سعر الصرف</th>
+              <th className="p-2.5 text-center">القيمة (ج.م)</th>
+              <th className="p-2.5 text-center">مطبَّق ($)</th>
+              <th className="p-2.5 text-center">متبقي ($)</th>
+              <th className="p-2.5 text-center">الحالة</th>
+              <th className="p-2.5 text-center">إجراء</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {advances.length === 0 && (
+              <tr><td colSpan={10} className="p-6 text-center text-slate-500">مفيش دفعات مقدمة مسجلة</td></tr>
+            )}
+            {advances.map(a => (
+              <tr key={a.id} className="hover:bg-slate-50">
+                <td className="p-2.5 font-mono font-bold text-slate-900">{a.advanceNumber}</td>
+                <td className="p-2.5 text-center font-mono text-slate-600">{a.date}</td>
+                <td className="p-2.5 text-slate-800">{a.customerName}</td>
+                <td className="p-2.5 text-center font-mono">{a.amountUsd.toLocaleString('ar-EG')}</td>
+                <td className="p-2.5 text-center font-mono">{a.exchangeRate}</td>
+                <td className="p-2.5 text-center font-mono">{a.amountEgp.toLocaleString('ar-EG')}</td>
+                <td className="p-2.5 text-center font-mono">{a.appliedUsd.toLocaleString('ar-EG')}</td>
+                <td className="p-2.5 text-center font-mono font-black text-amber-700">{a.remainingUsd.toLocaleString('ar-EG')}</td>
+                <td className="p-2.5 text-center">
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${a.status === 'applied' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                    {a.status === 'applied' ? 'مطبقة بالكامل' : 'مفتوحة'}
+                  </span>
+                </td>
+                <td className="p-2.5 text-center">
+                  {a.remainingUsd > 0.0001 ? (
+                    <button onClick={() => { setApplyAdvance(a); setApplyUsd(String(a.remainingUsd)); setApplyDate(new Date().toISOString().split('T')[0]); setApplyInvoiceId(''); setAdvErr(null); }}
+                      className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[10px]">تطبيق على فاتورة</button>
+                  ) : <span className="text-slate-300">—</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {advances.some(a => (a.applications || []).length > 0) && (
+          <div className="border-t border-slate-200 p-3 space-y-1">
+            <span className="text-[11px] font-bold text-slate-700">تطبيقات الدفعات</span>
+            {advances.flatMap(a => (a.applications || []).map(ap => ({ a, ap }))).slice(0, 10).map(({ a, ap }) => (
+              <div key={ap.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-700">
+                <span className="font-mono text-slate-500">{ap.date}</span>
+                <span className="font-bold">{a.advanceNumber}</span>
+                <span>←</span>
+                <span className="font-mono">{ap.invoiceNumber}</span>
+                <span className="font-mono font-bold">{ap.amountUsd.toLocaleString('ar-EG')}$</span>
+                <span className={ap.fxDifference >= 0 ? 'text-emerald-800' : 'text-rose-700'}>فرق صرف {ap.fxDifference.toLocaleString('ar-EG')} ج.م</span>
+                <span className="font-mono text-slate-400">{ap.journalEntryNumber}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Advance record dialog */}
+      {showAdvanceModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تسجيل دفعة مقدمة من عميل تصدير</h3>
+              <button onClick={() => setShowAdvanceModal(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">عميل التصدير</label>
+              <select value={advCustomerId} onChange={e => setAdvCustomerId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                <option value="">— اختر —</option>
+                {exportCustomers.map(c => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التاريخ</label>
+                <input type="date" value={advDate} onChange={e => setAdvDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ (دولار)</label>
+                <input type="number" value={advUsd} onChange={e => setAdvUsd(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">سعر الصرف (ج.م/دولار)</label>
+                <input type="number" step="0.01" value={advRate} onChange={e => setAdvRate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التحصيل في</label>
+                <select value={advMethod} onChange={e => setAdvMethod(e.target.value as 'bank' | 'cash')} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                  <option value="bank">بنك دولاري</option>
+                  <option value="cash">خزينة الدولار (1117)</option>
+                </select>
+              </div>
+            </div>
+            {advMethod === 'bank' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">الحساب البنكي</label>
+                <select value={advBankId} onChange={e => setAdvBankId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                  <option value="">— الافتراضي (أول حساب دولاري) —</option>
+                  {usdBanks.map(b => <option key={b.id} value={b.id}>{b.bankName} ({b.accountNumber})</option>)}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">البيان</label>
+              <input type="text" value={advDesc} onChange={e => setAdvDesc(e.target.value)} placeholder="مثال: دفعة مقدمة قبل الشحن" className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+            </div>
+            {advErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{advErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setShowAdvanceModal(false)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleRecordAdvance} className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">حفظ وترحيل القيد</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Advance apply dialog */}
+      {applyAdvance && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-3 text-right">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">تطبيق الدفعة {applyAdvance.advanceNumber}</h3>
+              <button onClick={() => setApplyAdvance(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700">
+              {applyAdvance.customerName} — المتبقي {applyAdvance.remainingUsd.toLocaleString('ar-EG')}$ بسعر {applyAdvance.exchangeRate}
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">فاتورة التصدير</label>
+              <select value={applyInvoiceId} onChange={e => setApplyInvoiceId(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                <option value="">— اختر —</option>
+                {db.salesInvoices.filter(i => i.channel === 'export' && i.status === 'posted' && i.customerId === applyAdvance.customerId).map(i => (
+                  <option key={i.id} value={i.id}>{i.invoiceNumber} — {i.totalAmount.toLocaleString('en-US')} $ (سعر {i.exchangeRate})</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ المطبَّق (دولار)</label>
+                <input type="number" value={applyUsd} onChange={e => setApplyUsd(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-bold" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ التطبيق</label>
+                <input type="date" value={applyDate} onChange={e => setApplyDate(e.target.value)} className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+            </div>
+            {advErr && <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-800">{advErr}</div>}
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button onClick={() => setApplyAdvance(null)} className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleApplyAdvance} disabled={!applyInvoiceId} className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-md disabled:opacity-40">تطبيق وترحيل القيد</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showCollectModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 text-right space-y-4">

@@ -1103,6 +1103,52 @@ export interface PartnerMovement {
   createdAt: string;
 }
 
+/**
+ * YZ-68 — دفعات مقدمة من عملاء التصدير (2106).
+ * العميل بيدفع دولارات قبل الشحن أو قبل الفاتورة، والفلوس بتتحجز في 2106 لحد ما
+ * تتطبق على فاتورة تصدير، وقتها بتخرج من 2106 وتقلّل مديونية 1106، وفرق سعر
+ * الصرف بين سعر الدفعة وسعر الفاتورة بيرحّل ربح/خسارة عملة.
+ */
+export interface ExportAdvanceApplication {
+  id: string;
+  date: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  amountUsd: number;
+  /** قيمة الدفعة بالجنيه بسعرها هي (اللي خرجت من 2106). */
+  amountEgpAtAdvanceRate: number;
+  /** قيمة نفس الدولارات بسعر الفاتورة (اللي اتخصم من 1106). */
+  amountEgpAtInvoiceRate: number;
+  fxDifference: number;
+  journalEntryId: string;
+  journalEntryNumber: string;
+  createdByName?: string;
+  createdAt: string;
+}
+
+export interface ExportAdvance {
+  id: string;
+  advanceNumber: string;
+  customerId: string;
+  customerName: string;
+  date: string;
+  amountUsd: number;
+  exchangeRate: number;
+  amountEgp: number;
+  method: 'bank' | 'cash';
+  bankAccountId?: string;
+  description: string;
+  status: 'open' | 'applied';
+  appliedUsd: number;
+  remainingUsd: number;
+  applications: ExportAdvanceApplication[];
+  journalEntryId?: string;
+  journalEntryNumber?: string;
+  isTest?: boolean;
+  createdByName?: string;
+  createdAt: string;
+}
+
 export interface CostCenter {
   id: string;
   code: string;
