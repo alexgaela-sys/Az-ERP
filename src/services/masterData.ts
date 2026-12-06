@@ -13,7 +13,10 @@
 // reseeds or re-creates master data.
 import { erpDb, generateErpId } from './db';
 import { AuthorizationService, GuardOptions } from './authorization';
-import { Customer, Supplier, Item, User, RoleName, PermissionAction } from '../types/erp';
+import {
+  Customer, Supplier, Item, User, RoleName, PermissionAction,
+  Unit, CostCenter, BankAccount, Account, AccountCategory,
+} from '../types/erp';
 import { LedgerService } from './ledger';
 import { OpeningBalanceService } from './openingBalances';
 import { ALL_MODULES, ASSIGNABLE_ACTIONS } from './permissions';
@@ -313,6 +316,234 @@ export class MasterDataService {
     });
 
     return { success: true };
+  }
+
+  // ============================ Units of measure ============================
+  // BUG-1 of the 2026-12-06 live test report: a brand-new company could not
+  // create its first item at all ("وحدة القياس الأساسية غير مسجلة بدليل
+  // الوحدات"), because units of measure only ever arrived through a seed or a
+  // migration and no screen could create one. Same guarded, validated and
+  // audited shape as every other master-data create in this service.
+  public static createUnit(params: {
+    code: string;
+    nameAr: string;
+    isBase?: boolean;
+    userId?: string;
+    userName?: string;
+  }): { success: boolean; unit?: Unit; error?: string } {
+    const g = guard({ module: 'items', action: 'create' }, params);
+    if (!g.allowed) return { success: false, error: g.error };
+
+    const db = erpDb.getSnapshot();
+    const code = (params.code || '').trim().toUpperCase();
+    const nameAr = (params.nameAr || '').trim();
+    if (!code) return { success: false, error: 'كود وحدة القياس مطلوب' };
+    if (!nameAr) return { success: false, error: 'اسم وحدة القياس مطلوب' };
+
+    const units = Array.isArray(db.units) ? db.units : [];
+    if (units.some(u => (u.code || '').trim().toUpperCase() === code)) {
+      return { success: false, error: `كود وحدة القياس (${code}) مستخدم بالفعل` };
+    }
+    if (units.some(u => (u.nameAr || '').trim() === nameAr)) {
+      return { success: false, error: `وحدة القياس (${nameAr}) مسجلة بالفعل` };
+    }
+
+    const unit: Unit = {
+      id: generateErpId('unit'),
+      code,
+      nameAr,
+      isBase: params.isBase === true,
+    };
+
+    erpDb.mutate(draft => {
+      if (!Array.isArray(draft.units)) draft.units = [];
+      draft.units.push(unit);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'الأصناف والمنتجات', action: 'create', recordId: unit.id,
+        description: `إنشاء وحدة قياس جديدة: ${unit.code} - ${unit.nameAr}`,
+      });
+    });
+
+    return { success: true, unit };
+  }
+
+  // ============================ Cost centers ============================
+  // BUG-1: without a cost center every expense save failed with
+  // "مركز التكلفة غير موجود" and no screen could create one.
+  public static createCostCenter(params: {
+    code: string;
+    nameAr: string;
+    userId?: string;
+    userName?: string;
+  }): { success: boolean; costCenter?: CostCenter; error?: string } {
+    const g = guard({ module: 'expenses', action: 'create' }, params);
+    if (!g.allowed) return { success: false, error: g.error };
+
+    const db = erpDb.getSnapshot();
+    const code = (params.code || '').trim().toUpperCase();
+    const nameAr = (params.nameAr || '').trim();
+    if (!code) return { success: false, error: 'كود مركز التكلفة مطلوب' };
+    if (!nameAr) return { success: false, error: 'اسم مركز التكلفة مطلوب' };
+
+    const centers = Array.isArray(db.costCenters) ? db.costCenters : [];
+    if (centers.some(c => (c.code || '').trim().toUpperCase() === code)) {
+      return { success: false, error: `كود مركز التكلفة (${code}) مستخدم بالفعل` };
+    }
+    if (centers.some(c => (c.nameAr || '').trim() === nameAr)) {
+      return { success: false, error: `مركز التكلفة (${nameAr}) مسجل بالفعل` };
+    }
+
+    const costCenter: CostCenter = {
+      id: generateErpId('cc'),
+      code,
+      nameAr,
+      active: true,
+    };
+
+    erpDb.mutate(draft => {
+      if (!Array.isArray(draft.costCenters)) draft.costCenters = [];
+      draft.costCenters.push(costCenter);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'المصروفات', action: 'create', recordId: costCenter.id,
+        description: `إنشاء مركز تكلفة جديد: ${costCenter.code} - ${costCenter.nameAr}`,
+      });
+    });
+
+    return { success: true, costCenter };
+  }
+
+  // ============================ Bank accounts ============================
+  // BUG-1: without a bank account every bank movement and reconciliation
+  // failed, and the screen silently took the first (empty) account.
+  public static createBankAccount(params: {
+    bankName: string;
+    accountNumber?: string;
+    branch?: string;
+    currency?: 'EGP' | 'USD';
+    glAccountId: string;
+    userId?: string;
+    userName?: string;
+  }): { success: boolean; bankAccount?: BankAccount; error?: string } {
+    const g = guard({ module: 'banks', action: 'create' }, params);
+    if (!g.allowed) return { success: false, error: g.error };
+
+    const db = erpDb.getSnapshot();
+    const bankName = (params.bankName || '').trim();
+    const accountNumber = (params.accountNumber || '').trim();
+    const glAccountId = (params.glAccountId || '').trim();
+    if (!bankName) return { success: false, error: 'اسم البنك مطلوب' };
+    if (!glAccountId) return { success: false, error: 'الحساب المحاسبي المرتبط بالبنك مطلوب' };
+
+    const glAccount = db.accounts.find(a => a.id === glAccountId);
+    if (!glAccount) return { success: false, error: 'الحساب المحاسبي المحدد غير موجود بدليل الحسابات' };
+    if (glAccount.isHeader) return { success: false, error: 'لا يمكن ربط البنك بحساب رئيسي تجميعي — اختر حسابًا فرعيًا' };
+    if (glAccount.category !== 'Assets') return { success: false, error: 'الحساب المحاسبي للبنك يجب أن يكون ضمن الأصول' };
+
+    const accounts = Array.isArray(db.bankAccounts) ? db.bankAccounts : [];
+    if (accountNumber && accounts.some(b => (b.accountNumber || '').trim() === accountNumber)) {
+      return { success: false, error: `رقم الحساب البنكي (${accountNumber}) مسجل بالفعل` };
+    }
+    if (accounts.some(b => (b.glAccountId || '') === glAccountId)) {
+      return { success: false, error: `الحساب المحاسبي (${glAccount.code}) مرتبط بالفعل بحساب بنكي آخر` };
+    }
+
+    const bankAccount: BankAccount = {
+      id: generateErpId('bank'),
+      bankName,
+      accountNumber,
+      branch: (params.branch || '').trim(),
+      currency: params.currency === 'USD' ? 'USD' : 'EGP',
+      currentBalance: 0,
+      glAccountId,
+      active: true,
+    };
+
+    erpDb.mutate(draft => {
+      if (!Array.isArray(draft.bankAccounts)) draft.bankAccounts = [];
+      draft.bankAccounts.push(bankAccount);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'البنوك', action: 'create', recordId: bankAccount.id,
+        description: `إنشاء حساب بنكي جديد: ${bankAccount.bankName} (${bankAccount.accountNumber || 'بدون رقم'}) مربوط بالحساب ${glAccount.code}`,
+      });
+    });
+
+    return { success: true, bankAccount };
+  }
+
+  // ============================ Chart of accounts ============================
+  // BUG-1: the tree screen (دليل الحسابات الشجري) had no add button at all —
+  // not even for the Super Admin — so a chart could never be extended from
+  // the UI. Duplicate codes are rejected here, not in the component.
+  public static createAccount(params: {
+    code: string;
+    nameAr: string;
+    nameEn?: string;
+    category: AccountCategory;
+    parentId?: string;
+    isHeader?: boolean;
+    userId?: string;
+    userName?: string;
+  }): { success: boolean; account?: Account; error?: string } {
+    const g = guard({ module: 'accounting', action: 'create' }, params);
+    if (!g.allowed) return { success: false, error: g.error };
+
+    const db = erpDb.getSnapshot();
+    const code = (params.code || '').trim();
+    const nameAr = (params.nameAr || '').trim();
+    if (!code) return { success: false, error: 'رقم الحساب (الكود) مطلوب' };
+    if (!nameAr) return { success: false, error: 'اسم الحساب بالعربية مطلوب' };
+    if (!/^[0-9]{2,10}$/.test(code)) return { success: false, error: 'كود الحساب يجب أن يكون أرقامًا فقط (2 إلى 10 أرقام)' };
+
+    const accounts = Array.isArray(db.accounts) ? db.accounts : [];
+    if (accounts.some(a => (a.code || '').trim() === code)) {
+      return { success: false, error: `كود الحساب (${code}) مستخدم بالفعل — لا يمكن تكرار الأكواد` };
+    }
+
+    const parent = params.parentId ? accounts.find(a => a.id === params.parentId) : undefined;
+    if (params.parentId && !parent) {
+      return { success: false, error: 'الحساب الأب المحدد غير موجود' };
+    }
+    if (parent && parent.category !== params.category) {
+      return { success: false, error: `تصنيف الحساب (${params.category}) لا يطابق تصنيف الحساب الأب (${parent.category})` };
+    }
+
+    const isHeader = params.isHeader === true;
+
+    const account: Account = {
+      id: generateErpId('acc'),
+      code,
+      nameAr,
+      nameEn: (params.nameEn || '').trim(),
+      category: params.category,
+      isHeader,
+      parentId: parent ? parent.id : undefined,
+      currentBalance: 0,
+      level: parent ? Math.min((parent.level || 1) + 1, 5) : 1,
+    };
+
+    erpDb.mutate(draft => {
+      if (!Array.isArray(draft.accounts)) draft.accounts = [];
+      draft.accounts.push(account);
+      draft.auditLogs.push({
+        id: generateErpId('aud'),
+        timestamp: new Date().toISOString(),
+        userId: g.userId, userName: g.userName,
+        module: 'المحاسبة والدفاتر', action: 'create', recordId: account.id,
+        description: `إضافة حساب جديد لدليل الحسابات: ${account.code} - ${account.nameAr}`
+          + (parent ? ` تحت الحساب ${parent.code}` : ' (حساب رئيسي)'),
+      });
+    });
+
+    return { success: true, account };
   }
 
   // ============================ Items (products / raw / packaging) ============================

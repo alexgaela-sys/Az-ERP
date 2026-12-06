@@ -8,6 +8,7 @@ import {
 import { erpDb } from '../../services/db';
 import { Item, ProductFamily, ItemType } from '../../types/erp';
 import { MasterDataService } from '../../services/masterData';
+import { AuthService } from '../../services/auth';
 import { InventoryEngine } from '../../services/inventory';
 
 export const ProductsMasterView: React.FC = () => {
@@ -48,8 +49,33 @@ export const ProductsMasterView: React.FC = () => {
 
   const unitsMap = new Map(db.units.map(u => [u.id, u.nameAr]));
 
-  const openCreateModal = () => {
-    const finishedCount = db.items.filter(i => i.itemType === 'finished_product').length;
+  // BUG-1 fix: create units of measure from the item master.
+  const [showUnits, setShowUnits] = useState(false);
+  const [unitCode, setUnitCode] = useState('');
+  const [unitNameAr, setUnitNameAr] = useState('');
+  const [unitIsBase, setUnitIsBase] = useState(false);
+  const [unitError, setUnitError] = useState<string | null>(null);
+
+  const handleCreateUnit = () => {
+    const session = AuthService.getCurrentSession();
+    const res = MasterDataService.createUnit({
+      code: unitCode,
+      nameAr: unitNameAr,
+      isBase: unitIsBase,
+      userId: session?.user.id,
+      userName: session?.user.name,
+    });
+    if (!res.success) {
+      setUnitError(res.error || 'تعذر إضافة وحدة القياس');
+      return;
+    }
+    setUnitCode('');
+    setUnitNameAr('');
+    setUnitIsBase(false);
+    setUnitError(null);
+  };
+
+  const openCreateModal = () => {    const finishedCount = db.items.filter(i => i.itemType === 'finished_product').length;
     setCode(`FP-NEW-${String(finishedCount + 1).padStart(2, '0')}`);
     setBarcode('');
     setNameAr('');
@@ -208,6 +234,16 @@ export const ProductsMasterView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* BUG-1 fix: units of measure had no creation screen, so a new
+              company could not create its first item at all. */}
+          <button
+            onClick={() => { setShowUnits(true); setUnitError(null); }}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs shadow-xs transition cursor-pointer"
+          >
+            <Layers className="w-4 h-4" />
+            <span>وحدات القياس ({db.units.length})</span>
+          </button>
+
           {/* F18: the item card is reachable from the product master too. */}
           <button
             onClick={() => setShowItemCard(true)}
@@ -756,6 +792,93 @@ export const ProductsMasterView: React.FC = () => {
                 )}
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* BUG-1 fix: units of measure screen (list + create) */}
+      {showUnits && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl p-6 text-right space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-bold text-base text-slate-900">وحدات القياس (Units of Measure)</h3>
+                <p className="text-[11px] text-slate-500">بدون وحدة قياس لا يمكن حفظ أي صنف — الشركة الجديدة تبدأ بقائمة الوحدات الافتراضية</p>
+              </div>
+              <button onClick={() => setShowUnits(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <table className="w-full text-right text-xs">
+              <thead className="bg-slate-100 text-slate-700 font-bold">
+                <tr>
+                  <th className="p-2">الكود</th>
+                  <th className="p-2">اسم الوحدة</th>
+                  <th className="p-2 text-center">وحدة أساسية</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.units.map(u => (
+                  <tr key={u.id}>
+                    <td className="p-2 font-mono font-bold">{u.code}</td>
+                    <td className="p-2 font-bold text-slate-800">{u.nameAr}</td>
+                    <td className="p-2 text-center">{u.isBase ? '✓' : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="border-t border-slate-200 pt-3 space-y-3">
+              <h4 className="text-xs font-black text-slate-900">إضافة وحدة قياس جديدة</h4>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">كود الوحدة *</label>
+                  <input
+                    type="text"
+                    value={unitCode}
+                    onChange={e => setUnitCode(e.target.value)}
+                    placeholder="مثال: KGM"
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">اسم الوحدة *</label>
+                  <input
+                    type="text"
+                    value={unitNameAr}
+                    onChange={e => setUnitNameAr(e.target.value)}
+                    placeholder="مثال: كيلوجرام"
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={unitIsBase}
+                  onChange={e => setUnitIsBase(e.target.checked)}
+                  className="w-4 h-4 accent-slate-900 cursor-pointer"
+                />
+                وحدة أساسية (تُستخدم كوحدة قياس أساسية للأصناف)
+              </label>
+              {unitError && (
+                <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2">{unitError}</div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                onClick={() => setShowUnits(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                إغلاق
+              </button>
+              <button
+                onClick={handleCreateUnit}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md cursor-pointer"
+              >
+                حفظ وحدة القياس
+              </button>
+            </div>
           </div>
         </div>
       )}

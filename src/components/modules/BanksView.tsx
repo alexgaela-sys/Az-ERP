@@ -8,6 +8,8 @@ import { erpDb } from '../../services/db';
 import { BankAccount } from '../../types/erp';
 import { AccountingEngine } from '../../services/accounting';
 import { WorkflowService } from '../../services/workflows';
+import { MasterDataService } from '../../services/masterData';
+import { AuthService } from '../../services/auth';
 import { printDocument } from '../printUtils';
 
 export const BanksView: React.FC = () => {
@@ -36,6 +38,41 @@ export const BanksView: React.FC = () => {
   const currentBank = db.bankAccounts.find(b => b.id === selectedBankId);
   const glAccount = db.accounts.find(a => a.id === currentBank?.glAccountId);
   const glBalance = glAccount?.currentBalance || 0;
+
+  // BUG-1 fix: bank accounts had no creation screen — "إجراء حركة مصرفية"
+  // could not work at all in a company without one.
+  const [showAddBank, setShowAddBank] = useState(false);
+  const [bankName, setBankName] = useState('');
+  const [bankNumber, setBankNumber] = useState('');
+  const [bankBranch, setBankBranch] = useState('');
+  const [bankCurrency, setBankCurrency] = useState<'EGP' | 'USD'>('EGP');
+  const [bankGlId, setBankGlId] = useState('');
+  const [bankError, setBankError] = useState<string | null>(null);
+
+  const bankGlCandidates = db.accounts.filter(a => !a.isHeader && a.category === 'Assets');
+
+  const handleCreateBankAccount = () => {
+    const session = AuthService.getCurrentSession();
+    const res = MasterDataService.createBankAccount({
+      bankName,
+      accountNumber: bankNumber,
+      branch: bankBranch,
+      currency: bankCurrency,
+      glAccountId: bankGlId || bankGlCandidates[0]?.id || '',
+      userId: session?.user.id,
+      userName: session?.user.name,
+    });
+    if (!res.success) {
+      setBankError(res.error || 'تعذر إضافة الحساب البنكي');
+      return;
+    }
+    if (res.bankAccount) setSelectedBankId(res.bankAccount.id);
+    setBankName('');
+    setBankNumber('');
+    setBankBranch('');
+    setBankError(null);
+    setShowAddBank(false);
+  };
 
   // Requirement 8: Bank Account Statement with Running Balance & Totals
   const bankStatementData = useMemo(() => {
@@ -275,6 +312,14 @@ export const BanksView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => { setShowAddBank(true); setBankError(null); }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs border border-slate-300 transition cursor-pointer"
+            title="إضافة حساب بنكي جديد"
+          >
+            <Plus className="w-4 h-4" />
+            <span>حساب بنكي جديد</span>
+          </button>
           <button
             onClick={printDocument}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-300 transition cursor-pointer"
@@ -679,6 +724,71 @@ export const BanksView: React.FC = () => {
                 className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md"
               >
                 ترحيل الحركة بالدفاتر
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BUG-1 fix: create a bank account (name, number, branch, currency, GL account) */}
+      {showAddBank && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-6 text-right space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">إضافة حساب بنكي جديد</h3>
+              <button onClick={() => setShowAddBank(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">اسم البنك *</label>
+                <input type="text" value={bankName} onChange={e => setBankName(e.target.value)}
+                  placeholder="مثال: بنك مصر" className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">رقم الحساب</label>
+                <input type="text" value={bankNumber} onChange={e => setBankNumber(e.target.value)}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">الفرع</label>
+                <input type="text" value={bankBranch} onChange={e => setBankBranch(e.target.value)}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">العملة</label>
+                <select value={bankCurrency} onChange={e => setBankCurrency(e.target.value as 'EGP' | 'USD')}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                  <option value="EGP">جنيه مصري (EGP)</option>
+                  <option value="USD">دولار أمريكي (USD)</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">الحساب المحاسبي المرتبط *</label>
+              <select value={bankGlId} onChange={e => setBankGlId(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs">
+                <option value="">— اختر حسابًا فرعيًا من الأصول —</option>
+                {bankGlCandidates.map(a => (
+                  <option key={a.id} value={a.id}>{a.code} — {a.nameAr}</option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                كل حساب بنكي مرتبط بحساب أستاذ فرعي؛ كشف البنك ومطابقته يُقرآن من هذا الحساب.
+              </p>
+            </div>
+
+            {bankError && (
+              <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2">{bankError}</div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button onClick={() => setShowAddBank(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs">إلغاء</button>
+              <button onClick={handleCreateBankAccount}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md">
+                حفظ الحساب البنكي
               </button>
             </div>
           </div>

@@ -6,7 +6,9 @@ import {
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
 import { AccountingEngine } from '../../services/accounting';
-import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory } from '../../types/erp';
+import { MasterDataService } from '../../services/masterData';
+import { AuthService } from '../../services/auth';
+import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory, AccountCategory } from '../../types/erp';
 import { printDocument } from '../printUtils';
 import { usePagination } from '../usePagination';
 import { Pager } from '../ui';
@@ -46,6 +48,48 @@ export const AccountingView: React.FC = () => {
   ]);
 
   const [formError, setFormError] = useState<string | null>(null);
+
+  // BUG-1 of the 2026-12-06 live test report: the chart-of-accounts tree had no
+  // way to add an account at all — not even for the Super Admin — so a company
+  // could never extend its chart from the UI.
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [newAccCode, setNewAccCode] = useState('');
+  const [newAccNameAr, setNewAccNameAr] = useState('');
+  const [newAccNameEn, setNewAccNameEn] = useState('');
+  const [newAccCategory, setNewAccCategory] = useState<AccountCategory>('Assets');
+  const [newAccParentId, setNewAccParentId] = useState('');
+  const [newAccIsHeader, setNewAccIsHeader] = useState(false);
+  const [addAccError, setAddAccError] = useState<string | null>(null);
+
+  const resetAddAccountForm = () => {
+    setNewAccCode('');
+    setNewAccNameAr('');
+    setNewAccNameEn('');
+    setNewAccCategory('Assets');
+    setNewAccParentId('');
+    setNewAccIsHeader(false);
+    setAddAccError(null);
+  };
+
+  const handleCreateAccount = () => {
+    const session = AuthService.getCurrentSession();
+    const res = MasterDataService.createAccount({
+      code: newAccCode,
+      nameAr: newAccNameAr,
+      nameEn: newAccNameEn,
+      category: newAccCategory,
+      parentId: newAccParentId || undefined,
+      isHeader: newAccIsHeader,
+      userId: session?.user.id,
+      userName: session?.user.name,
+    });
+    if (!res.success) {
+      setAddAccError(res.error || 'تعذر إضافة الحساب');
+      return;
+    }
+    resetAddAccountForm();
+    setShowAddAccount(false);
+  };
 
   // YZ open-items #6: a brand-new company with no chart of accounts can't post
   // anything (every posting path references fixed account IDs like acc-1101),
@@ -685,9 +729,18 @@ export const AccountingView: React.FC = () => {
       {/* TAB 3: CHART OF ACCOUNTS */}
       {activeTab === 'chart' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 bg-slate-50 border-b border-slate-200">
-            <h3 className="font-bold text-xs text-slate-800">دليل الحسابات المحاسبي الشجري الكامل</h3>
-            <p className="text-[11px] text-slate-500">الأصول، الخصوم، حقوق الملكية، الإيرادات، تكلفة المبيعات، والمصروفات</p>
+          <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <h3 className="font-bold text-xs text-slate-800">دليل الحسابات المحاسبي الشجري الكامل</h3>
+              <p className="text-[11px] text-slate-500">الأصول، الخصوم، حقوق الملكية، الإيرادات، تكلفة المبيعات، والمصروفات</p>
+            </div>
+            <button
+              onClick={() => { resetAddAccountForm(); setShowAddAccount(true); }}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              إضافة حساب
+            </button>
           </div>
 
           <table className="w-full text-right text-xs">
@@ -1042,6 +1095,113 @@ export const AccountingView: React.FC = () => {
                 className="px-4 py-2 rounded-xl bg-slate-800 text-white font-bold text-xs cursor-pointer"
               >
                 إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BUG-1 fix: add a new account to the chart (code, name, category, parent, level) */}
+      {showAddAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-6 text-right space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="font-bold text-base text-slate-900">إضافة حساب جديد لدليل الحسابات</h3>
+              <button onClick={() => setShowAddAccount(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">كود الحساب *</label>
+                <input
+                  type="text"
+                  value={newAccCode}
+                  onChange={e => setNewAccCode(e.target.value)}
+                  placeholder="مثال: 1117"
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">التصنيف *</label>
+                <select
+                  value={newAccCategory}
+                  onChange={e => { setNewAccCategory(e.target.value as AccountCategory); setNewAccParentId(''); }}
+                  className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                >
+                  {(['Assets', 'Liabilities', 'Equity', 'Revenue', 'COGS', 'Operating Expenses', 'Other Income', 'Other Expenses'] as AccountCategory[]).map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">اسم الحساب بالعربية *</label>
+              <input
+                type="text"
+                value={newAccNameAr}
+                onChange={e => setNewAccNameAr(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">الاسم بالإنجليزية</label>
+              <input
+                type="text"
+                value={newAccNameEn}
+                onChange={e => setNewAccNameEn(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">الحساب الأب</label>
+              <select
+                value={newAccParentId}
+                onChange={e => setNewAccParentId(e.target.value)}
+                className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+              >
+                <option value="">— بدون أب (حساب رئيسي من المستوى الأول) —</option>
+                {db.accounts
+                  .filter(a => a.category === newAccCategory)
+                  .map(a => (
+                    <option key={a.id} value={a.id}>
+                      {'—'.repeat(Math.max(0, (a.level || 1) - 1))} {a.code} {a.nameAr}{a.isHeader ? ' (رئيسي)' : ''}
+                    </option>
+                  ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                المستوى يُحدد تلقائيًا من الحساب الأب. الحساب بدون أب يكون رئيسيًا (تجميعيًا) ولا يُرحّل عليه.
+              </p>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <input
+                type="checkbox"
+                checked={newAccIsHeader}
+                onChange={e => setNewAccIsHeader(e.target.checked)}
+                className="w-4 h-4 accent-slate-900 cursor-pointer"
+              />
+              حساب رئيسي تجميعي (لا يقبل الترحيل المباشر)
+            </label>
+
+            {addAccError && (
+              <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2">{addAccError}</div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                onClick={() => setShowAddAccount(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                onClick={handleCreateAccount}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md cursor-pointer"
+              >
+                حفظ الحساب
               </button>
             </div>
           </div>

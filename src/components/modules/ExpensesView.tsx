@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import { erpDb } from '../../services/db';
 import { WorkflowService } from '../../services/workflows';
+import { MasterDataService } from '../../services/masterData';
+import { AuthService } from '../../services/auth';
 import { Expense } from '../../types/erp';
 
 export const ExpensesView: React.FC = () => {
@@ -28,6 +30,30 @@ export const ExpensesView: React.FC = () => {
   );
   const costCenters = db.costCenters.filter(c => c.active);
   const reps = db.salesReps.filter(r => r.active);
+
+  // BUG-1 fix: cost centers had no creation screen, so every expense save in a
+  // new company failed with "مركز التكلفة غير موجود".
+  const [showCostCenters, setShowCostCenters] = useState(false);
+  const [ccCode, setCcCode] = useState('');
+  const [ccName, setCcName] = useState('');
+  const [ccError, setCcError] = useState<string | null>(null);
+
+  const handleCreateCostCenter = () => {
+    const session = AuthService.getCurrentSession();
+    const res = MasterDataService.createCostCenter({
+      code: ccCode,
+      nameAr: ccName,
+      userId: session?.user.id,
+      userName: session?.user.name,
+    });
+    if (!res.success) {
+      setCcError(res.error || 'تعذر إضافة مركز التكلفة');
+      return;
+    }
+    setCcCode('');
+    setCcName('');
+    setCcError(null);
+  };
 
   const handleSaveExpense = () => {
     if (amount <= 0) {
@@ -73,13 +99,23 @@ export const ExpensesView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition"
-        >
-          <Plus className="w-4 h-4" />
-          <span>تسجيل إذن صرف مصروف</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => { setShowCostCenters(true); setCcError(null); }}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold text-xs shadow-xs transition"
+          >
+            <Building2 className="w-4 h-4" />
+            <span>مراكز التكلفة ({db.costCenters.length})</span>
+          </button>
+
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition"
+          >
+            <Plus className="w-4 h-4" />
+            <span>تسجيل إذن صرف مصروف</span>
+          </button>
+        </div>
       </div>
 
       {/* Expenses Table */}
@@ -262,6 +298,84 @@ export const ExpensesView: React.FC = () => {
                 className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md"
               >
                 تأكيد الصرف وترحيل القيد
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BUG-1 fix: cost centers screen (list + create) */}
+      {showCostCenters && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl p-6 text-right space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-bold text-base text-slate-900">مراكز التكلفة (Cost Centers)</h3>
+                <p className="text-[11px] text-slate-500">كل مصروف يُنسب إلى مركز تكلفة فعلي — بدون مركز صالح لا يُحفظ الإذن</p>
+              </div>
+              <button onClick={() => setShowCostCenters(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+            </div>
+
+            <table className="w-full text-right text-xs">
+              <thead className="bg-slate-100 text-slate-700 font-bold">
+                <tr>
+                  <th className="p-2">الكود</th>
+                  <th className="p-2">اسم مركز التكلفة</th>
+                  <th className="p-2 text-center">الحالة</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.costCenters.map(c => (
+                  <tr key={c.id}>
+                    <td className="p-2 font-mono font-bold">{c.code}</td>
+                    <td className="p-2 font-bold text-slate-800">{c.nameAr}</td>
+                    <td className="p-2 text-center">{c.active ? 'نشط' : 'معطل'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="border-t border-slate-200 pt-3 space-y-3">
+              <h4 className="text-xs font-black text-slate-900">إضافة مركز تكلفة جديد</h4>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">كود المركز *</label>
+                  <input
+                    type="text"
+                    value={ccCode}
+                    onChange={e => setCcCode(e.target.value)}
+                    placeholder="مثال: CC-PROD"
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">اسم المركز *</label>
+                  <input
+                    type="text"
+                    value={ccName}
+                    onChange={e => setCcName(e.target.value)}
+                    placeholder="مثال: الإنتاج"
+                    className="w-full p-2 rounded-xl bg-slate-50 border border-slate-300 text-xs"
+                  />
+                </div>
+              </div>
+              {ccError && (
+                <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2">{ccError}</div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                onClick={() => setShowCostCenters(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+              >
+                إغلاق
+              </button>
+              <button
+                onClick={handleCreateCostCenter}
+                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md"
+              >
+                حفظ مركز التكلفة
               </button>
             </div>
           </div>
