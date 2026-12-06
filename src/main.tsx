@@ -4,6 +4,8 @@ import App from './App.tsx';
 import {CloudGate} from './components/cloud/CloudGate.tsx';
 import {LicenseGate} from './components/license/LicenseGate.tsx';
 import {CLOUD_STORAGE_MODE} from './services/db.ts';
+import {DEMO_MODE} from './services/demoMode.ts';
+import {DemoGate} from './components/demo/DemoGate.tsx';
 import {startAutoBackup} from './services/autoBackup.ts';
 import './index.css';
 
@@ -55,16 +57,25 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 // Automatic local backups (desktop build only; no-ops everywhere else).
 startAutoBackup();
 
+// Demo link (/demo): no license gate and no cloud gate — the demo shell seeds
+// its own company in the browser's storage and signs the visitor in itself.
+// Nothing here talks to the license server or to Supabase.
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LicenseGate>
-      {CLOUD_STORAGE_MODE ? (
-        <CloudGate>
-          <App />
-        </CloudGate>
-      ) : (
+    {DEMO_MODE ? (
+      <DemoGate>
         <App />
-      )}
-    </LicenseGate>
+      </DemoGate>
+    ) : (
+      <LicenseGate>
+        {CLOUD_STORAGE_MODE ? (
+          <CloudGate>
+            <App />
+          </CloudGate>
+        ) : (
+          <App />
+        )}
+      </LicenseGate>
+    )}
   </StrictMode>,
 );

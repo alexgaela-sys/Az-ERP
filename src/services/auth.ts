@@ -2,8 +2,11 @@
 import { erpDb, generateErpId } from './db';
 import { User, RoleName } from '../types/erp';
 import { AuthorizationService } from './authorization';
+import { DEMO_MODE, DEMO_STORAGE_KEYS } from './demoMode';
 
-const SESSION_KEY = 'abdullah_erp_auth_session';
+// /demo has its own session and lockout keys: signing into the demo must never
+// replace the real session of whoever opens the link on their own computer.
+const SESSION_KEY = DEMO_MODE ? DEMO_STORAGE_KEYS.session : 'abdullah_erp_auth_session';
 let memorySession: AuthSession | null = null;
 
 export interface AuthSession {
@@ -55,7 +58,7 @@ function persistSession(session: AuthSession): void {
 // second, weaker copy). Tracked per normalized username in localStorage so
 // it survives a page reload; an in-memory fallback covers environments with
 // no localStorage (e.g. this service under tsx).
-const ATTEMPTS_KEY = 'abdullah_erp_login_attempts';
+const ATTEMPTS_KEY = DEMO_MODE ? DEMO_STORAGE_KEYS.loginAttempts : 'abdullah_erp_login_attempts';
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 interface AttemptRecord { count: number; lockedUntil?: number }

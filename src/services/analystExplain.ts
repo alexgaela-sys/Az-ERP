@@ -19,6 +19,7 @@
 
 import { readSupabaseConfigFromEnv } from './cloud/supabaseHttpStore';
 import { AnalystCheckResult } from './analystChecks';
+import { DEMO_MODE } from './demoMode';
 
 const LAST_AUTO_CALL_KEY = 'yz_erp_analyst_last_ai_call';
 const AUTO_INTERVAL_MS = 24 * 60 * 60 * 1000; // once a day at most, automatically
@@ -80,6 +81,13 @@ export async function explainAnalystNotes(
   }
   if (!opts.force && !canAutoRunAiExplain()) {
     return { ok: false, reason: 'rate_limited', summary: null, notes };
+  }
+
+  // /demo never calls the AI function: the demo link must not reach the
+  // project's Supabase at all. The code-generated notes are complete on their
+  // own (see the note at the top of this file).
+  if (DEMO_MODE) {
+    return { ok: false, reason: 'no_config', summary: null, notes };
   }
 
   const cfg = readSupabaseConfigFromEnv();

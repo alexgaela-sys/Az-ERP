@@ -14,6 +14,7 @@ import {
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
 import { readOfflineCache, type OfflineCache } from './cloud/offlineCache';
+import { DEMO_MODE, DEMO_STORAGE_KEYS } from './demoMode';
 
 // -----------------------------------------------------------------------------
 // Deterministic Document Numbering & ID Generation (Centralized, Collision-free)
@@ -27,6 +28,9 @@ let idCounter = 0;
  * localStorage copy on its own.
  */
 export const CLOUD_STORAGE_MODE: boolean = (() => {
+  // /demo always runs local, even in the cloud build: the demo link must never
+  // connect to the shared database (see demoMode.ts).
+  if (DEMO_MODE) return false;
   try {
     return String((import.meta as any).env?.VITE_ERP_STORAGE ?? '') === 'supabase';
   } catch {
@@ -181,7 +185,9 @@ export const INITIAL_SETTINGS: AppSettings = {
   invoiceTemplate: { ...DEFAULT_INVOICE_TEMPLATE },
 };
 
-const STORAGE_KEY = 'abdullah_erp_db_v1';
+// /demo keeps its database under its own key, so opening the demo link on a
+// computer that holds the real company's data reads and writes nothing of it.
+const STORAGE_KEY = DEMO_MODE ? DEMO_STORAGE_KEYS.database : 'abdullah_erp_db_v1';
 
 export const INITIAL_COMPANY: Company = {
   id: 'comp-1',

@@ -414,3 +414,24 @@ div.fixed.inset-0.z-50 > div {
 
 /* People without the "prices" permission: money values are tagged data-price in the screens. */
 html[data-hide-prices="true"] [data-price] { display: none !important; }
+
+/* ---------------------------------------------------------------------------
+   Demo link (/demo) — see components/demo/DemoGate.tsx.
+   The demo banner is fixed at the top of the viewport, so the app's own fixed
+   sidebar and sticky header start below it instead of hiding under it.
+   --------------------------------------------------------------------------- */
+html[data-demo-mode='true'] {
+  --yz-demo-banner-h: 44px;
+}
+html[data-demo-mode='true'] .demo-app-shell aside.fixed {
+  top: var(--yz-demo-banner-h);
+  height: calc(100vh - var(--yz-demo-banner-h));
+}
+html[data-demo-mode='true'] .demo-app-shell header.sticky {
+  top: var(--yz-demo-banner-h);
+}
+@media print {
+  html[data-demo-mode='true'] [role='status'] {
+    display: none !important;
+  }
+}
