@@ -7,6 +7,7 @@ import {
 import { erpDb } from '../../services/db';
 import { AccountingEngine } from '../../services/accounting';
 import { MasterDataService } from '../../services/masterData';
+import { YearCloseService } from '../../services/yearClose';
 import { AuthService } from '../../services/auth';
 import { JournalEntry, Account, AccountingPeriod, isDebitNatureCategory, AccountCategory } from '../../types/erp';
 import { printDocument } from '../printUtils';
@@ -244,6 +245,48 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
     if (!res.success) {
       alert(res.error || 'تعذر تغيير حالة الفترة المالية');
     }
+  };
+
+  // YZ-64 — إقفال السنة المالية وترحيل الأرباح المحتجزة.
+  // الشاشة بتعرض المعاينة قبل أي ترحيل، وسبب مكتوب إلزامي، والقيد بيتعمل في
+  // YearCloseService (محمي بصلاحية المحاسبة ومحدود بالمشرف العام).
+  const [fiscalYear, setFiscalYear] = useState<number>(() => new Date().getFullYear() - 1);
+  const [closeReason, setCloseReason] = useState('');
+  const [reopenReason, setReopenReason] = useState('');
+  const [closeMsg, setCloseMsg] = useState<string | null>(null);
+  const [closeErr, setCloseErr] = useState<string | null>(null);
+  const fiscalYears = useMemo(() => {
+    const years = YearCloseService.availableYears();
+    return years.includes(fiscalYear) ? years : [...years, fiscalYear].sort((a, b) => b - a);
+  }, [dbVersion, fiscalYear]);
+  const yearPreview = useMemo(() => YearCloseService.preview(fiscalYear), [fiscalYear, dbVersion]);
+  const yearCloses = useMemo(() => YearCloseService.listCloses(), [dbVersion]);
+  const sessionUser = AuthService.getCurrentSession()?.user;
+
+  const handleCloseYear = () => {
+    setCloseMsg(null);
+    setCloseErr(null);
+    const res = YearCloseService.closeYear(fiscalYear, {
+      reason: closeReason,
+      userId: sessionUser?.id,
+      userName: sessionUser?.name,
+    });
+    if (!res.success) { setCloseErr(res.error || 'تعذر إقفال السنة'); return; }
+    setCloseReason('');
+    setCloseMsg(res.message || 'تم إقفال السنة');
+  };
+
+  const handleReopenYear = (year: number) => {
+    setCloseMsg(null);
+    setCloseErr(null);
+    const res = YearCloseService.reopenYear(year, {
+      reason: reopenReason,
+      userId: sessionUser?.id,
+      userName: sessionUser?.name,
+    });
+    if (!res.success) { setCloseErr(res.error || 'تعذر إعادة فتح السنة'); return; }
+    setReopenReason('');
+    setCloseMsg(res.message || 'تم إعادة فتح السنة');
   };
 
   // Requirement 6: General Ledger Computation from actual posted journal entries & lines
@@ -931,6 +974,156 @@ export const AccountingView: React.FC<DrilldownProps> = ({ drilldown, onClearDri
               ))}
             </tbody>
           </table>
+
+          {/* YZ-64 — إقفال السنة المالية وترحيل الأرباح المحتجزة */}
+          <div className="border-t border-slate-200 p-4 space-y-3 bg-slate-50/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-600" />
+                  <span>إقفال السنة المالية وترحيل الأرباح المحتجزة</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  قيد واحد بتاريخ ٣١/١٢ بيقفل كل حسابات الإيرادات والمصروفات على حساب 3102 — مفيش حذف، وإعادة الفتح بقيد عكسي.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-bold text-slate-700">السنة</label>
+                <select
+                  value={fiscalYear}
+                  onChange={e => { setFiscalYear(Number(e.target.value)); setCloseMsg(null); setCloseErr(null); }}
+                  className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-mono"
+                >
+                  {fiscalYears.map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="p-3 rounded-xl bg-white border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">إجمالي الإيرادات</span>
+                <div className="text-sm font-black font-mono text-emerald-700 mt-0.5">{yearPreview.revenueTotal.toLocaleString('ar-EG')}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-white border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">إجمالي المصروفات</span>
+                <div className="text-sm font-black font-mono text-rose-700 mt-0.5">{yearPreview.expenseTotal.toLocaleString('ar-EG')}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-white border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">صافي {yearPreview.netProfit >= 0 ? 'الربح' : 'الخسارة'}</span>
+                <div className={`text-sm font-black font-mono mt-0.5 ${yearPreview.netProfit >= 0 ? 'text-emerald-800' : 'text-rose-800'}`}>
+                  {Math.abs(yearPreview.netProfit).toLocaleString('ar-EG')}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-white border border-slate-200">
+                <span className="text-[10px] text-slate-500 font-bold">الحساب المقابل</span>
+                <div className="text-[11px] font-black text-slate-800 mt-1">{yearPreview.retainedEarningsNameAr || '3102 — غير موجود'}</div>
+              </div>
+            </div>
+
+            {yearPreview.lines.length > 0 && (
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden max-h-56 overflow-y-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-100 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="p-2 text-right font-bold">الحساب</th>
+                      <th className="p-2 text-center font-bold">الرصيد</th>
+                      <th className="p-2 text-center font-bold">مدين الإقفال</th>
+                      <th className="p-2 text-center font-bold">دائن الإقفال</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {yearPreview.lines.map(l => (
+                      <tr key={l.accountId}>
+                        <td className="p-2 text-slate-700"><span className="font-mono font-bold">{l.accountCode}</span> — {l.accountNameAr}</td>
+                        <td className="p-2 text-center font-mono text-slate-600">{l.balance.toLocaleString('ar-EG')}</td>
+                        <td className="p-2 text-center font-mono text-slate-800">{l.debit ? l.debit.toLocaleString('ar-EG') : '-'}</td>
+                        <td className="p-2 text-center font-mono text-slate-800">{l.credit ? l.credit.toLocaleString('ar-EG') : '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {yearPreview.blockers.length > 0 && (
+              <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] font-bold text-amber-900 space-y-1">
+                {yearPreview.blockers.map((b, i) => (
+                  <div key={i} className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                    <span>{b}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={closeReason}
+                onChange={e => setCloseReason(e.target.value)}
+                placeholder="سبب إقفال السنة (إلزامي — بيتسجل في سجل العمليات)"
+                className="flex-1 min-w-[240px] border border-slate-300 rounded-lg px-2 py-1.5 text-xs"
+              />
+              <button
+                onClick={handleCloseYear}
+                disabled={!yearPreview.canClose || closeReason.trim().length < 3}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                تنفيذ إقفال سنة {fiscalYear}
+              </button>
+            </div>
+
+            {closeMsg && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 text-[11px] font-bold text-emerald-800 flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>{closeMsg}</span>
+              </div>
+            )}
+            {closeErr && (
+              <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-800 flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>{closeErr}</span>
+              </div>
+            )}
+
+            {yearCloses.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-slate-700">السنوات المقفولة</span>
+                {yearCloses.map(c => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 text-[11px]">
+                    <div className="text-slate-700">
+                      <span className="font-black font-mono">سنة {c.year}</span>
+                      <span className="mx-1">—</span>
+                      <span className="font-mono">{c.closingEntryNumber}</span>
+                      <span className="mx-1">—</span>
+                      <span>صافي {c.netProfit >= 0 ? 'ربح' : 'خسارة'} <span className="font-mono font-bold">{Math.abs(c.netProfit).toLocaleString('ar-EG')}</span></span>
+                      <span className="mx-1">—</span>
+                      <span className="text-slate-500">{c.closedAt.slice(0, 10)} بواسطة {c.closedByUserName || '-'}</span>
+                      {c.reopenedAt && (
+                        <span className="mr-2 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold">اتعاد فتحها {c.reopenedAt.slice(0, 10)} بقيد {c.reopenEntryNumber}</span>
+                      )}
+                    </div>
+                    {!c.reopenedAt && (
+                      <button
+                        onClick={() => handleReopenYear(c.year)}
+                        disabled={reopenReason.trim().length < 3}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-300 font-bold disabled:opacity-40"
+                      >
+                        إعادة فتح
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <input
+                  type="text"
+                  value={reopenReason}
+                  onChange={e => setReopenReason(e.target.value)}
+                  placeholder="سبب إعادة الفتح (إلزامي قبل أي إعادة فتح)"
+                  className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs"
+                />
+              </div>
+            )}
+          </div>
         </div>
       )}
 

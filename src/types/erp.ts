@@ -991,6 +991,33 @@ export interface AccrualDocument {
   createdAt: string;
 }
 
+/**
+ * YZ-64 — إقفال السنة المالية وترحيل الأرباح المحتجزة.
+ * قيد واحد بيقفل كل حسابات الإيرادات والمصروفات للسنة على 3102، والعلامة دي
+ * بتقول إن السنة اتقفلت وبأي قيد — عشان الإقفال ما يتكررش.
+ */
+export interface FiscalYearClose {
+  id: string;
+  year: number;
+  closedAt: string;
+  closedByUserId: string;
+  closedByUserName: string;
+  reason: string;
+  closingEntryId: string;
+  closingEntryNumber: string;
+  revenueTotal: number;
+  expenseTotal: number;
+  /** موجب = ربح، سالب = خسارة. */
+  netProfit: number;
+  retainedEarningsAccountId: string;
+  /** إعادة الفتح بترحيل قيد عكسي — ده رقمه. */
+  reopenEntryId?: string;
+  reopenEntryNumber?: string;
+  reopenedAt?: string;
+  reopenReason?: string;
+  isTest?: boolean;
+}
+
 export interface CostCenter {
   id: string;
   code: string;

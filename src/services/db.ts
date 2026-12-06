@@ -11,6 +11,7 @@ import {
   ProductFamily, ProductionPayrollDistribution, ScrapSaleDocument, AppSettings,
   InvoiceTemplateSettings, WithholdingAdjustment, FxRate, VoucherApprovalRequest,
   AccrualDocument,
+  FiscalYearClose,
   isDebitNatureCategory
 } from '../types/erp';
 import { CloudSync, SyncHost } from './cloud/syncEngine';
@@ -150,6 +151,8 @@ export interface ERPDatabaseSchema {
   expenses: Expense[];
   /** YZ-63 — مصروفات مستحقة ومقدمة (إطفاء على الفترات). */
   accruals: AccrualDocument[];
+  /** YZ-64 — السنوات المالية المقفولة وقيد إقفال كل سنة. */
+  fiscalYearCloses: FiscalYearClose[];
   costCenters: CostCenter[];
   accounts: Account[];
   journalEntries: JournalEntry[];
@@ -476,6 +479,9 @@ export const INITIAL_ACCOUNT_MAPPINGS: Record<string, string> = {
   // FX
   fx_gain: 'acc-4105',
   fx_loss: 'acc-7101',
+
+  // Equity — where a closed year's profit/loss lands (YZ-64)
+  retained_earnings: 'acc-3102',
 
   // Expenses
   expenses_default: 'acc-6101',
@@ -1448,6 +1454,7 @@ export function createEmptyDatabase(options?: { demo?: boolean }): ERPDatabaseSc
     bankTransactions: [],
     treasuryTransactions: [],
     accruals: [],
+    fiscalYearCloses: [],
     expenses: [],
     costCenters: INITIAL_COST_CENTERS.map(c => ({ ...c })),
     accounts: INITIAL_ACCOUNTS.map(a => ({ ...a })),
